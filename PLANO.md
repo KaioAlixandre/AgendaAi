@@ -2,6 +2,15 @@
 
 SaaS de fila virtual para barbearias. O cliente entra na fila pelo link ou QR Code da barbearia, acompanha a posição em tempo real e recebe avisos no WhatsApp. O dono e os barbeiros operam a fila e o caixa num painel. O super admin (você) gerencia as barbearias.
 
+## Andamento
+
+| Fase | Situação |
+|---|---|
+| 0. Fundação | ✅ concluída |
+| 1. Fila (cliente + painel + TV) | ✅ concluída |
+| 2. WhatsApp (send-api) | ✅ concluída: envio por instância de cada barbearia, token criptografado, retry com espera crescente, acompanhamento do status na send-api, mensagens editáveis, histórico/falhas no painel, recuperação de senha por código |
+| 3. Caixa | ⏳ próxima |
+
 ## Decisões tomadas
 
 | Tema | Decisão |
@@ -156,5 +165,4 @@ Dinheiro sempre em centavos (`INT`). Preço e duração são copiados para `queu
 
 ## Pendências
 
-- Documentação da send-api (endpoint de envio, autenticação, formato do telefone, endpoint de status da instância). Necessária para a Fase 2.
-- Nome e visibilidade (público/privado) do repositório no GitHub.
+- A send-api só informa se a instância está conectada com o JWT do usuário dela (não com o token da instância). Por isso o painel usa "Enviar teste" para validar a conexão. Se a send-api ganhar uma rota de status da instância via `Client-Token`, dá para mostrar "conectado/desconectado" direto no painel.

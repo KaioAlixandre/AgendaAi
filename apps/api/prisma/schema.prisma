@@ -251,6 +251,12 @@ model Notification {
   lastError    String?            @db.Text
   createdAt    DateTime           @default(now())
   sentAt       DateTime?
+  /// Próxima tentativa (backoff); null = assim que possível.
+  nextAttemptAt     DateTime?
+  /// id da mensagem na send-api, para consultar se foi entregue.
+  providerMessageId String?
+  /// Status na send-api: QUEUED, PROCESSING, SENT, DELIVERED, READ, FAILED.
+  providerStatus    String?
 
   shop  Shop        @relation(fields: [shopId], references: [id])
   entry QueueEntry? @relation(fields: [queueEntryId], references: [id])
@@ -275,6 +281,8 @@ model PasswordReset {
   codeHash   String
   expiresAt  DateTime
   usedAt     DateTime?
+  attempts   Int       @default(0)
+  createdAt  DateTime  @default(now())
 
   customer Customer @relation(fields: [customerId], references: [id])
 }

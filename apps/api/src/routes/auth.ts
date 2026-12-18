@@ -4,6 +4,12 @@ import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
 import { normalizePhone } from '../lib/phone.js';
 import { AppError } from '../lib/errors.js';
+import { randomInt } from 'node:crypto';
+import { enqueueMessage } from '../messages/service.js';
+
+const CODE_TTL_MS = 10 * 60_000;
+const MAX_CODES_PER_WINDOW = 3;
+const MAX_CODE_ATTEMPTS = 5;
 
 const phoneSchema = z
   .string()
@@ -57,5 +63,72 @@ export async function authRoutes(app: FastifyInstance) {
       { expiresIn: '12h' },
     );
     return { token, staff: { id: staff.id, name: staff.name, role: staff.role }, shop: { slug: shop.slug } };
+  });
+
+  // Recuperação de senha: código de 6 dígitos enviado pelo WhatsApp da barbearia
+  // em que o cliente está. Sempre responde ok, para não revelar quem tem cadastro.
+  app.post('/auth/customer/forgot', async (req) => {
+    const body = z.object({ slug: z.string().trim(), phone: phoneSchema }).parse(req.body);
+    const [shop, customer] = await Promise.all([
+      prisma.shop.findUnique({ where: { slug: body.slug } }),
+      prisma.customer.findUnique({ where: { phone: body.phone } }),
+    ]);
+    if (!shop || shop.status !== 'active' || !customer) return { ok: true };
+
+    const recent = await prisma.passwordReset.count({
+      where: { customerId: customer.id, createdAt: { gte: new Date(Date.now() - CODE_TTL_MS) } },
+    });
+    if (recent >= MAX_CODES_PER_WINDOW) {
+      throw new AppError(429, 'Muitos códigos pedidos. Aguarde alguns minutos.');
+    }
+
+    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    await prisma.passwordReset.create({
+      data: {
+        customerId: customer.id,
+        codeHash: await bcrypt.hash(code, 10),
+        expiresAt: new Date(Date.now() + CODE_TTL_MS),
+      },
+    });
+    await enqueueMessage(shop, 'otp', customer.phone, { codigo: code });
+    return { ok: true };
+  });
+
+  app.post('/auth/customer/reset', async (req) => {
+    const body = z
+      .object({
+        phone: phoneSchema,
+        code: z.string().trim().regex(/^\d{6}$/, 'O código tem 6 números'),
+        password: z.string().min(4, 'A senha precisa ter pelo menos 4 caracteres'),
+      })
+      .parse(req.body);
+    const invalid = new AppError(400, 'Código inválido ou expirado');
+    const customer = await prisma.customer.findUnique({ where: { phone: body.phone } });
+    if (!customer) throw invalid;
+
+    const reset = await prisma.passwordReset.findFirst({
+      where: { customerId: customer.id, usedAt: null, expiresAt: { gt: new Date() } },
+      orderBy: { id: 'desc' },
+    });
+    if (!reset || reset.attempts >= MAX_CODE_ATTEMPTS) throw invalid;
+
+    if (!(await bcrypt.compare(body.code, reset.codeHash))) {
+      await prisma.passwordReset.update({ where: { id: reset.id }, data: { attempts: { increment: 1 } } });
+      throw invalid;
+    }
+
+    await prisma.$transaction([
+      prisma.customer.update({
+        where: { id: customer.id },
+        data: { passwordHash: await bcrypt.hash(body.password, 10) },
+      }),
+      // Invalida este e qualquer outro código pendente.
+      prisma.passwordReset.updateMany({
+        where: { customerId: customer.id, usedAt: null },
+        data: { usedAt: new Date() },
+      }),
+    ]);
+    const token = app.jwt.sign({ typ: 'customer', sub: customer.id }, { expiresIn: '30d' });
+    return { token, customer: { id: customer.id, name: customer.name, phone: customer.phone } };
   });
 }

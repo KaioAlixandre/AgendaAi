@@ -7,6 +7,7 @@ import CustomerAuthPage from './pages/CustomerAuthPage';
 import PanelLoginPage from './pages/PanelLoginPage';
 import PanelPage from './pages/PanelPage';
 import TvPage from './pages/TvPage';
+import SettingsPage from './pages/SettingsPage';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
@@ -16,6 +17,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         <Route path="/b/:slug/entrar" element={<CustomerAuthPage />} />
         <Route path="/painel/login" element={<PanelLoginPage />} />
         <Route path="/painel" element={<PanelPage />} />
+        <Route path="/painel/config" element={<SettingsPage />} />
         <Route path="/tv/:slug" element={<TvPage />} />
         <Route path="*" element={<Navigate to="/painel/login" replace />} />
       </Routes>

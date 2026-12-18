@@ -26,6 +26,7 @@ interface PanelEntry {
 
 interface PanelData {
   shop: { name: string; slug: string; queueOpen: boolean; primaryColor: string };
+  failedMessagesToday: number;
   active: PanelEntry[];
   finished: PanelEntry[];
   newcomerWaitMin: number;
@@ -94,6 +95,7 @@ export default function PanelPage() {
         right={
           <>
             <span className="muted">{me.staff.name}</span>
+            {me.staff.role === 'owner' && <Link className="btn ghost sm" to="/painel/config">⚙ Configurações</Link>}
             <button
               className="btn ghost sm"
               onClick={() => {
@@ -128,6 +130,13 @@ export default function PanelPage() {
       </div>
 
       {error && <div className="error">{error}</div>}
+      {data.failedMessagesToday > 0 && (
+        <div className="warn-box" style={{ marginBottom: 14 }}>
+          ⚠ {data.failedMessagesToday} mensagem(ns) de WhatsApp falharam nas últimas 24h — alguns clientes podem não ter
+          sido avisados.{' '}
+          {me.staff.role === 'owner' ? <Link to="/painel/config">Ver detalhes</Link> : 'Avise o dono da barbearia.'}
+        </div>
+      )}
 
       <div className="panel-grid">
         <div>

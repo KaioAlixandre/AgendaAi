@@ -236,8 +236,12 @@ export async function panelQueue(shop: Shop) {
     totalCents: entryTotal(e),
     items: e.items.map((i) => ({ name: i.nameSnapshot, priceCents: i.priceCents, qty: i.qty })),
   });
+  const failedMessagesToday = await prisma.notification.count({
+    where: { shopId: shop.id, status: 'failed', createdAt: { gte: new Date(Date.now() - 24 * 60 * 60_000) } },
+  });
   return {
     shop: { name: shop.name, slug: shop.slug, queueOpen: shop.queueOpen, primaryColor: shop.primaryColor },
+    failedMessagesToday,
     active: c.entries.map(map),
     finished: finished.map(map),
     newcomerWaitMin: c.newcomerWaitMin,

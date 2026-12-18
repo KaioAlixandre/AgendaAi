@@ -9,6 +9,7 @@ import { setIo, shopRoom } from './lib/realtime.js';
 import { authRoutes } from './routes/auth.js';
 import { publicRoutes } from './routes/public.js';
 import { panelRoutes } from './routes/panel.js';
+import { settingsRoutes } from './routes/settings.js';
 import { startMessageWorker } from './messages/service.js';
 import { closeStaleEntries } from './queue/service.js';
 
@@ -35,6 +36,7 @@ app.get('/api/health', async () => ({ ok: true }));
 await app.register(authRoutes, { prefix: '/api' });
 await app.register(publicRoutes, { prefix: '/api' });
 await app.register(panelRoutes, { prefix: '/api' });
+await app.register(settingsRoutes, { prefix: '/api' });
 
 const io = new Server(app.server, { cors: { origin: true } });
 io.on('connection', (socket) => {

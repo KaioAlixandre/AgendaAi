@@ -12,6 +12,21 @@ export const DEFAULT_TEMPLATES: Record<NotificationType, string> = {
   otp: 'Seu código AgendaAi: {codigo}. Ele vale por 10 minutos.',
 };
 
+/** Esconde códigos de verificação (o texto do OTP não pode ficar visível para a equipe). */
+export function maskCodes(text: string): string {
+  return text.replace(/\b\d{6}\b/g, '••••••');
+}
+
 export function render(template: string, vars: Record<string, string | number>): string {
   return template.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
 }
+
+/** Rótulos e variáveis de cada mensagem, para a tela de configuração. */
+export const TEMPLATE_INFO: Record<NotificationType, { label: string; vars: string[] }> = {
+  joined: { label: 'Entrou na fila', vars: ['nome', 'posicao', 'tempo', 'barbearia', 'link'] },
+  almost: { label: 'Sua vez está chegando', vars: ['nome', 'posicao', 'tempo', 'barbearia', 'link'] },
+  called: { label: 'É a sua vez', vars: ['nome', 'barbearia'] },
+  no_show: { label: 'Saiu da fila (não compareceu)', vars: ['nome', 'barbearia', 'link'] },
+  receipt: { label: 'Recibo / agradecimento', vars: ['nome', 'total', 'barbearia'] },
+  otp: { label: 'Código de recuperação de senha', vars: ['codigo', 'barbearia'] },
+};
