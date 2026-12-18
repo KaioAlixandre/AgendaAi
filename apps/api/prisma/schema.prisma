@@ -1,0 +1,292 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum ShopStatus {
+  active
+  blocked
+}
+
+enum StaffRole {
+  owner
+  barber
+}
+
+enum EntryStatus {
+  waiting
+  called
+  in_service
+  done
+  no_show
+  cancelled
+}
+
+enum EntrySource {
+  app
+  manual
+}
+
+enum ItemType {
+  service
+  product
+}
+
+enum PaymentMethod {
+  cash
+  debit
+  credit
+  pix_manual
+  pix_auto
+}
+
+enum PaymentStatus {
+  paid
+  refunded
+}
+
+enum NotificationType {
+  joined
+  almost
+  called
+  no_show
+  receipt
+  otp
+}
+
+enum NotificationStatus {
+  pending
+  sent
+  failed
+}
+
+model Shop {
+  id              Int        @id @default(autoincrement())
+  name            String
+  slug            String     @unique
+  logoUrl         String?
+  primaryColor    String     @default("#111827")
+  timezone        String     @default("America/Sao_Paulo")
+  queueOpen       Boolean    @default(false)
+  notifyPositions Int        @default(2)
+  notifyMinutes   Int        @default(20)
+  sendapiUrl      String?
+  sendapiToken    String?    @db.Text
+  sendapiInstance String?
+  status          ShopStatus @default(active)
+  createdAt       DateTime   @default(now())
+
+  staff         Staff[]
+  services      Service[]
+  products      Product[]
+  entries       QueueEntry[]
+  cashSessions  CashSession[]
+  payments      Payment[]
+  sales         Sale[]
+  notifications Notification[]
+  templates     MessageTemplate[]
+}
+
+model Customer {
+  id           Int      @id @default(autoincrement())
+  name         String
+  phone        String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
+
+  entries        QueueEntry[]
+  passwordResets PasswordReset[]
+}
+
+model Staff {
+  id           Int       @id @default(autoincrement())
+  shopId       Int
+  name         String
+  phone        String
+  passwordHash String
+  role         StaffRole @default(barber)
+  attends      Boolean   @default(true)
+  active       Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+
+  shop    Shop         @relation(fields: [shopId], references: [id])
+  entries QueueEntry[]
+
+  @@unique([shopId, phone])
+}
+
+model SuperAdmin {
+  id           Int    @id @default(autoincrement())
+  email        String @unique
+  passwordHash String
+}
+
+model Service {
+  id          Int     @id @default(autoincrement())
+  shopId      Int
+  name        String
+  priceCents  Int
+  durationMin Int
+  active      Boolean @default(true)
+  sort        Int     @default(0)
+
+  shop Shop @relation(fields: [shopId], references: [id])
+}
+
+model Product {
+  id         Int     @id @default(autoincrement())
+  shopId     Int
+  name       String
+  priceCents Int
+  stockQty   Int     @default(0)
+  active     Boolean @default(true)
+
+  shop Shop @relation(fields: [shopId], references: [id])
+}
+
+model QueueEntry {
+  id         Int         @id @default(autoincrement())
+  shopId     Int
+  customerId Int?
+  guestName  String?
+  guestPhone String?
+  status     EntryStatus @default(waiting)
+  source     EntrySource @default(app)
+  staffId    Int?
+  queueDate  String      @db.VarChar(10)
+  joinedAt   DateTime    @default(now())
+  calledAt   DateTime?
+  startedAt  DateTime?
+  finishedAt DateTime?
+  notifiedAt DateTime?
+
+  shop          Shop              @relation(fields: [shopId], references: [id])
+  customer      Customer?         @relation(fields: [customerId], references: [id])
+  staff         Staff?            @relation(fields: [staffId], references: [id])
+  items         QueueEntryItem[]
+  payments      Payment[]
+  sales         Sale[]
+  notifications Notification[]
+
+  @@index([shopId, queueDate, status])
+}
+
+model QueueEntryItem {
+  id           Int      @id @default(autoincrement())
+  queueEntryId Int
+  type         ItemType
+  refId        Int
+  nameSnapshot String
+  priceCents   Int
+  durationMin  Int      @default(0)
+  qty          Int      @default(1)
+
+  entry QueueEntry @relation(fields: [queueEntryId], references: [id], onDelete: Cascade)
+}
+
+model CashSession {
+  id            Int       @id @default(autoincrement())
+  shopId        Int
+  openedById    Int
+  openedAt      DateTime  @default(now())
+  openingCents  Int
+  closedById    Int?
+  closedAt      DateTime?
+  countedCents  Int?
+  expectedCents Int?
+  notes         String?   @db.Text
+
+  shop     Shop      @relation(fields: [shopId], references: [id])
+  payments Payment[]
+}
+
+model Payment {
+  id            Int           @id @default(autoincrement())
+  shopId        Int
+  queueEntryId  Int?
+  saleId        Int?
+  cashSessionId Int?
+  method        PaymentMethod
+  amountCents   Int
+  status        PaymentStatus @default(paid)
+  externalId    String?
+  paidAt        DateTime      @default(now())
+
+  shop        Shop         @relation(fields: [shopId], references: [id])
+  entry       QueueEntry?  @relation(fields: [queueEntryId], references: [id])
+  sale        Sale?        @relation(fields: [saleId], references: [id])
+  cashSession CashSession? @relation(fields: [cashSessionId], references: [id])
+
+  @@index([shopId, paidAt])
+}
+
+model Sale {
+  id            Int      @id @default(autoincrement())
+  shopId        Int
+  queueEntryId  Int?
+  subtotalCents Int
+  discountCents Int      @default(0)
+  totalCents    Int
+  createdById   Int
+  createdAt     DateTime @default(now())
+
+  shop     Shop        @relation(fields: [shopId], references: [id])
+  entry    QueueEntry? @relation(fields: [queueEntryId], references: [id])
+  payments Payment[]
+}
+
+model Notification {
+  id           Int                @id @default(autoincrement())
+  shopId       Int
+  queueEntryId Int?
+  type         NotificationType
+  phone        String
+  body         String             @db.Text
+  status       NotificationStatus @default(pending)
+  attempts     Int                @default(0)
+  lastError    String?            @db.Text
+  createdAt    DateTime           @default(now())
+  sentAt       DateTime?
+
+  shop  Shop        @relation(fields: [shopId], references: [id])
+  entry QueueEntry? @relation(fields: [queueEntryId], references: [id])
+
+  @@index([status, createdAt])
+}
+
+model MessageTemplate {
+  id     Int              @id @default(autoincrement())
+  shopId Int
+  type   NotificationType
+  body   String           @db.Text
+
+  shop Shop @relation(fields: [shopId], references: [id])
+
+  @@unique([shopId, type])
+}
+
+model PasswordReset {
+  id         Int       @id @default(autoincrement())
+  customerId Int
+  codeHash   String
+  expiresAt  DateTime
+  usedAt     DateTime?
+
+  customer Customer @relation(fields: [customerId], references: [id])
+}
+
+model AuditLog {
+  id        Int      @id @default(autoincrement())
+  shopId    Int?
+  actorType String
+  actorId   Int?
+  action    String
+  entity    String
+  entityId  Int?
+  data      Json?
+  createdAt DateTime @default(now())
+}
