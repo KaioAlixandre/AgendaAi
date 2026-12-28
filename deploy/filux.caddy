@@ -1,0 +1,45 @@
+# Filux no Caddy do StayDesk (container staydesk-web-1).
+# Copie para /root/Hospeda/deploy/caddy-sites/filux.caddy, pasta que o Caddyfile do StayDesk importa.
+# filux-api e filux-web são os serviços do docker-compose.yml do Filux, na rede staydesk_edge.
+#
+# Validar SEMPRE antes de recarregar (este Caddy atende também os outros sistemas):
+#   docker exec staydesk-web-1 caddy validate --config /etc/caddy/Caddyfile
+#   docker exec staydesk-web-1 caddy reload --config /etc/caddy/Caddyfile
+
+(filux_common) {
+	encode zstd gzip
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+	request_body {
+		max_size 10MB
+	}
+}
+
+filux.com.br {
+	import filux_common
+	header X-Frame-Options SAMEORIGIN
+
+	@api path /api/* /socket.io/* /uploads/*
+	handle @api {
+		reverse_proxy filux-api:3333 {
+			# Mantém a fila em tempo real aberta quando o Caddy é recarregado.
+			stream_close_delay 5m
+		}
+	}
+	handle {
+		reverse_proxy filux-web:80
+	}
+}
+
+www.filux.com.br {
+	redir https://filux.com.br{uri} permanent
+}
+
+# Endereço que a send-api e o Mercado Pago chamam (webhooks e retorno da autorização).
+api.filux.com.br {
+	import filux_common
+	reverse_proxy filux-api:3333
+}

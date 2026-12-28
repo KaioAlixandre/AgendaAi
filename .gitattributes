@@ -1,0 +1,2 @@
+# Scripts rodam em containers Linux: nunca com CRLF.
+*.sh text eol=lf

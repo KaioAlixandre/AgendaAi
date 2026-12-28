@@ -52,8 +52,9 @@ agendaai/
 │  └─ web/        React + Vite (PWA): rotas /b/:slug (cliente), /painel, /tv/:slug, /admin
 ├─ packages/
 │  └─ shared/     tipos e validações (zod) usados pela api e pela web
-├─ docker-compose.yml   mysql, api, web (nginx)
-└─ .env.example
+├─ docker-compose.yml       produção (ver DEPLOY.md)
+├─ docker-compose.dev.yml   MySQL para desenvolvimento
+└─ .env.production.example
 ```
 
 - **Multi-tenant:** todas as tabelas de negócio têm `shop_id`; o backend sempre filtra pela barbearia do usuário logado (barbeiros) ou pelo `slug` da URL (cliente).

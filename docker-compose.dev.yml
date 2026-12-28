@@ -1,0 +1,17 @@
+# MySQL para desenvolvimento via Docker (porta 3307 para não conflitar com um MySQL local na 3306):
+#   docker compose -f docker-compose.dev.yml up -d
+# O docker-compose.yml é o de produção (ver DEPLOY.md).
+services:
+  mysql:
+    image: mysql:8.0
+    # Mesmo comportamento do MySQL do Windows com nomes de tabelas (as migrações dependem disso).
+    command: ["--lower-case-table-names=1"]
+    environment:
+      MYSQL_ROOT_PASSWORD: agendaai
+      MYSQL_DATABASE: agendaai
+    ports:
+      - "3307:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+volumes:
+  mysql_data:
