@@ -8,14 +8,18 @@ export default function TvPage() {
   const { slug } = useParams();
   const [data, setData] = useState<PublicShop | null>(null);
 
-  useEffect(() => {
+  const load = () =>
     api<PublicShop>(`/shops/${slug}`).then((d) => {
       setData(d);
       document.documentElement.style.setProperty('--primary', d.shop.primaryColor);
     });
+
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slug]);
 
-  useShopEvents(slug, (queue: PublicQueue) => setData((d) => (d ? { ...d, queue } : d)));
+  useShopEvents(slug, (queue: PublicQueue) => setData((d) => (d ? { ...d, queue } : d)), () => load().catch(() => {}));
 
   if (!data) return <div className="tv">Carregando…</div>;
   const { shop, queue } = data;
@@ -28,7 +32,11 @@ export default function TvPage() {
         {shop.logoUrl && <img src={shop.logoUrl} alt="" style={{ height: '6vh', borderRadius: 8 }} />}
         {shop.name}
         <span style={{ marginLeft: 'auto', fontSize: '1.8vw', color: queue.open ? '#86efac' : '#fca5a5' }}>
-          {queue.open ? `Fila aberta • espera ~${queue.newcomerWaitMin} min` : 'Fila fechada'}
+          {queue.open
+            ? `Fila aberta • espera ~${queue.newcomerWaitMin} min`
+            : queue.paused
+              ? `Fila pausada${queue.pauseReason ? ` • ${queue.pauseReason}` : ''}`
+              : 'Fila fechada'}
         </span>
       </h1>
       <div className="cols">
@@ -48,7 +56,7 @@ export default function TvPage() {
           {waiting.slice(0, 8).map((e) => (
             <div className="row" key={e.id}>
               <span>{e.position}º &nbsp; {e.name}</span>
-              <span style={{ color: '#a8a29e' }}>~{e.waitMin} min</span>
+              <span style={{ color: '#a8a29e' }}>{e.position === 1 ? 'Próximo' : `~${e.waitMin} min`}</span>
             </div>
           ))}
         </div>

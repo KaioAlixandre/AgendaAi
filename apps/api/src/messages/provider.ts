@@ -1,5 +1,6 @@
 import type { Shop } from '@prisma/client';
 import { decrypt } from '../lib/crypto.js';
+import { accessToken, sendApiConfigured } from './sendapi-admin.js';
 
 export interface SendResult {
   providerMessageId?: string;
@@ -47,18 +48,29 @@ export class SendApiProvider implements MessageProvider {
     };
   }
 
-  private async request(url: string, token: string, init: RequestInit = {}) {
+  private async request(url: string, token: string, init: RequestInit = {}, retried = false): Promise<Record<string, unknown>> {
+    // Na send-api, envio e consulta de mensagem pedem o JWT da conta da plataforma + o token da instância.
+    const auth: Record<string, string> = {};
+    if (sendApiConfigured()) {
+      try {
+        auth.Authorization = `Bearer ${await accessToken(retried)}`;
+      } catch (err) {
+        throw new Error(`login na send-api falhou: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
     let res: Response;
     try {
       res = await fetch(url, {
         ...init,
-        headers: { 'Content-Type': 'application/json', 'Client-Token': token, ...init.headers },
+        headers: { 'Content-Type': 'application/json', 'Client-Token': token, ...auth, ...init.headers },
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
     } catch (err) {
       // Rede fora, DNS, timeout: tenta de novo depois.
       throw new Error(`send-api inacessível: ${err instanceof Error ? err.message : String(err)}`);
     }
+    // JWT vencido: faz login de novo e tenta uma vez.
+    if (res.status === 401 && auth.Authorization && !retried) return this.request(url, token, init, true);
     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (res.ok) return body;
     const msg = `send-api ${res.status}: ${String(body.error ?? res.statusText)}`;

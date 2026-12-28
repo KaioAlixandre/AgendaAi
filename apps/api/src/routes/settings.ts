@@ -1,13 +1,26 @@
 import type { FastifyInstance } from 'fastify';
 import type { NotificationType } from '@prisma/client';
 import { z } from 'zod';
+import bcrypt from 'bcryptjs';
+import { imageUrlSchema } from '../lib/images.js';
+import {
+  acceptedPayments,
+  acceptedPaymentsSchema,
+  addressData,
+  addressOf,
+  addressSchema,
+  openingHours,
+  openingHoursSchema,
+  scheduleStatus,
+} from '../lib/operation.js';
+import { emitToShop } from '../lib/realtime.js';
 import { prisma } from '../lib/prisma.js';
 import { requireStaff } from '../lib/auth.js';
-import { encrypt } from '../lib/crypto.js';
 import { normalizePhone } from '../lib/phone.js';
 import { AppError } from '../lib/errors.js';
 import { DEFAULT_TEMPLATES, TEMPLATE_INFO, maskCodes } from '../messages/templates.js';
 import { renderMessage, retryNotification, sendNow } from '../messages/service.js';
+import { applySchedule } from '../queue/service.js';
 
 const TYPES = Object.keys(DEFAULT_TEMPLATES) as NotificationType[];
 
@@ -16,36 +29,25 @@ export async function settingsRoutes(app: FastifyInstance) {
   app.get('/panel/settings', async (req) => {
     const { shop, staff } = await requireStaff(req, ['owner']);
     return {
+      shop: {
+        name: shop.name,
+        slug: shop.slug,
+        logoUrl: shop.logoUrl,
+        primaryColor: shop.primaryColor,
+        queueOpen: shop.queueOpen,
+      },
+      address: addressOf(shop),
+      openingHours: openingHours(shop),
+      autoSchedule: shop.autoSchedule,
+      schedule: scheduleStatus(shop),
+      acceptedPayments: acceptedPayments(shop),
+      staffName: staff.name,
       notifyPositions: shop.notifyPositions,
       notifyMinutes: shop.notifyMinutes,
-      sendapiUrl: shop.sendapiUrl ?? '',
-      sendapiInstance: shop.sendapiInstance ?? '',
-      sendapiTokenSet: !!shop.sendapiToken,
+      notifyMode: shop.notifyMode,
       testPhone: staff.phone,
       provider: process.env.MESSAGE_PROVIDER === 'console' ? 'console' : 'sendapi',
     };
-  });
-
-  app.put('/panel/settings/whatsapp', async (req) => {
-    const { shop } = await requireStaff(req, ['owner']);
-    const body = z
-      .object({
-        sendapiUrl: z.string().trim().url('URL da send-api inválida'),
-        sendapiInstance: z.string().trim().min(1, 'Informe o ID da instância'),
-        // Vazio = mantém o token atual.
-        sendapiToken: z.string().trim().optional().default(''),
-      })
-      .parse(req.body);
-    if (!body.sendapiToken && !shop.sendapiToken) throw new AppError(400, 'Informe o token da instância');
-    await prisma.shop.update({
-      where: { id: shop.id },
-      data: {
-        sendapiUrl: body.sendapiUrl,
-        sendapiInstance: body.sendapiInstance,
-        ...(body.sendapiToken ? { sendapiToken: encrypt(body.sendapiToken) } : {}),
-      },
-    });
-    return { ok: true };
   });
 
   app.post('/panel/settings/whatsapp/test', async (req) => {
@@ -54,7 +56,7 @@ export async function settingsRoutes(app: FastifyInstance) {
     const to = normalizePhone(phone);
     if (!to) throw new AppError(400, 'WhatsApp inválido');
     try {
-      const r = await sendNow(shop, to, `✅ Teste do AgendaAi: o WhatsApp da *${shop.name}* está funcionando.`);
+      const r = await sendNow(shop, to, `✅ Teste do Filux: o WhatsApp da *${shop.name}* está funcionando.`);
       return {
         ok: true,
         provider: process.env.MESSAGE_PROVIDER === 'console' ? 'console' : 'sendapi',
@@ -71,9 +73,94 @@ export async function settingsRoutes(app: FastifyInstance) {
       .object({
         notifyPositions: z.number().int().min(0).max(20),
         notifyMinutes: z.number().int().min(0).max(240),
+        notifyMode: z.enum(['positions', 'minutes']),
       })
       .parse(req.body);
     await prisma.shop.update({ where: { id: shop.id }, data: body });
+    return { ok: true };
+  });
+
+  // ---- dados da barbearia (nome e logo) e aparência
+  app.put('/panel/settings/shop', async (req) => {
+    const { shop } = await requireStaff(req, ['owner']);
+    const body = z
+      .object({ name: z.string().trim().min(2, 'Informe o nome da barbearia').max(80), logoUrl: imageUrlSchema })
+      .parse(req.body);
+    await prisma.shop.update({ where: { id: shop.id }, data: { name: body.name, logoUrl: body.logoUrl ?? null } });
+    emitToShop(shop.slug, 'shop:updated', {});
+    return { ok: true };
+  });
+
+  app.put('/panel/settings/theme', async (req) => {
+    const { shop } = await requireStaff(req, ['owner']);
+    // Cor, logo e/ou capa: campo ausente fica como está; null remove a imagem.
+    const body = z
+      .object({
+        primaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Cor inválida').optional(),
+        logoUrl: imageUrlSchema,
+        bannerUrl: imageUrlSchema,
+      })
+      .parse(req.body);
+    await prisma.shop.update({
+      where: { id: shop.id },
+      data: {
+        ...(body.primaryColor ? { primaryColor: body.primaryColor.toLowerCase() } : {}),
+        ...(body.logoUrl !== undefined ? { logoUrl: body.logoUrl } : {}),
+        ...(body.bannerUrl !== undefined ? { bannerUrl: body.bannerUrl } : {}),
+      },
+    });
+    emitToShop(shop.slug, 'shop:updated', {});
+    return { ok: true };
+  });
+
+  // ---- funcionamento: endereço, horários e formas de pagamento
+  app.put('/panel/settings/address', async (req) => {
+    const { shop } = await requireStaff(req, ['owner']);
+    const body = addressSchema.parse(req.body);
+    await prisma.shop.update({ where: { id: shop.id }, data: addressData(body) });
+    emitToShop(shop.slug, 'shop:updated', {});
+    return { ok: true };
+  });
+
+  app.put('/panel/settings/hours', async (req) => {
+    const { shop } = await requireStaff(req, ['owner']);
+    const { days } = z.object({ days: openingHoursSchema }).parse(req.body);
+    // Horário novo: o automático aplica na hora (não espera o próximo horário).
+    const fresh = await prisma.shop.update({ where: { id: shop.id }, data: { openingHours: days, autoAppliedOpen: null } });
+    await applySchedule(fresh);
+    emitToShop(shop.slug, 'shop:updated', {});
+    return { ok: true, schedule: scheduleStatus(fresh) };
+  });
+
+  app.put('/panel/settings/auto-schedule', async (req) => {
+    const { shop } = await requireStaff(req, ['owner']);
+    const { enabled } = z.object({ enabled: z.boolean() }).parse(req.body);
+    const fresh = await prisma.shop.update({ where: { id: shop.id }, data: { autoSchedule: enabled, autoAppliedOpen: null } });
+    const changed = await applySchedule(fresh);
+    emitToShop(shop.slug, 'shop:updated', {});
+    const now = await prisma.shop.findUniqueOrThrow({ where: { id: shop.id }, select: { queueOpen: true } });
+    return { ok: true, changed, queueOpen: now.queueOpen };
+  });
+
+  app.put('/panel/settings/payments', async (req) => {
+    const { shop } = await requireStaff(req, ['owner']);
+    const { methods } = z.object({ methods: acceptedPaymentsSchema }).parse(req.body);
+    await prisma.shop.update({ where: { id: shop.id }, data: { acceptedPayments: methods } });
+    emitToShop(shop.slug, 'shop:updated', {});
+    return { ok: true };
+  });
+
+  // ---- senha de quem está logado (qualquer pessoa da equipe)
+  app.put('/panel/me/password', async (req) => {
+    const { staff } = await requireStaff(req);
+    const body = z
+      .object({
+        current: z.string().min(1, 'Informe a senha atual'),
+        next: z.string().min(4, 'A nova senha precisa ter pelo menos 4 caracteres').max(100),
+      })
+      .parse(req.body);
+    if (!(await bcrypt.compare(body.current, staff.passwordHash))) throw new AppError(400, 'Senha atual incorreta');
+    await prisma.staff.update({ where: { id: staff.id }, data: { passwordHash: await bcrypt.hash(body.next, 10) } });
     return { ok: true };
   });
 
@@ -95,6 +182,7 @@ export async function settingsRoutes(app: FastifyInstance) {
             tempo: 15,
             total: 'R$ 70,00',
             codigo: '123456',
+            motivo: '\n*Motivo:* Almoço, voltamos às 13h',
           }),
         };
       }),

@@ -8,6 +8,7 @@ export default defineConfig({
     proxy: {
       '/api': 'http://localhost:3333',
       '/socket.io': { target: 'http://localhost:3333', ws: true },
+      '/uploads': 'http://localhost:3333',
     },
   },
 });

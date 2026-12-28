@@ -74,15 +74,19 @@ describe('estimateNewcomer', () => {
 });
 
 describe('shouldNotifyAlmost', () => {
-  const cfg = { notifyPositions: 2, notifyMinutes: 20 };
-  it('dispara pela posição', () => {
-    expect(shouldNotifyAlmost({ id: 1, position: 2, waitMin: 60 }, cfg)).toBe(true);
+  const byPos = { notifyMode: 'positions' as const, notifyPositions: 2, notifyMinutes: 20 };
+  const byMin = { notifyMode: 'minutes' as const, notifyPositions: 2, notifyMinutes: 20 };
+  it('por posição: dispara ao chegar na posição, mesmo com espera longa', () => {
+    expect(shouldNotifyAlmost({ id: 1, position: 2, waitMin: 60 }, byPos)).toBe(true);
   });
-  it('dispara pelo tempo', () => {
-    expect(shouldNotifyAlmost({ id: 1, position: 5, waitMin: 15 }, cfg)).toBe(true);
+  it('por posição: ignora o tempo', () => {
+    expect(shouldNotifyAlmost({ id: 1, position: 5, waitMin: 15 }, byPos)).toBe(false);
   });
-  it('não dispara quando longe', () => {
-    expect(shouldNotifyAlmost({ id: 1, position: 4, waitMin: 45 }, cfg)).toBe(false);
+  it('por tempo: dispara quando falta pouco, mesmo longe na fila', () => {
+    expect(shouldNotifyAlmost({ id: 1, position: 5, waitMin: 15 }, byMin)).toBe(true);
+  });
+  it('por tempo: ignora a posição', () => {
+    expect(shouldNotifyAlmost({ id: 1, position: 2, waitMin: 60 }, byMin)).toBe(false);
   });
 });
 

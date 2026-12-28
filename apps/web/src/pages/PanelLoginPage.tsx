@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import AuthShell from '../components/AuthShell';
 import { api, setToken } from '../lib/api';
 
 export default function PanelLoginPage() {
@@ -30,26 +31,37 @@ export default function PanelLoginPage() {
   }
 
   return (
-    <div className="page">
-      <div className="header"><div className="logo-fallback">A</div><h1>AgendaAi • Painel</h1></div>
-      <div className="card">
-        {error && <div className="error">{error}</div>}
-        <form onSubmit={submit}>
-          <label className="field">
-            <span>Código da barbearia</span>
-            <input value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="minha-barbearia" required />
-          </label>
-          <label className="field">
-            <span>Seu telefone</span>
-            <input value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" required />
-          </label>
-          <label className="field">
-            <span>Senha</span>
-            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-          </label>
-          <button className="btn block" disabled={busy}>Entrar</button>
-        </form>
-      </div>
-    </div>
+    <AuthShell title="Entrar no painel">
+      {error && <div className="error" role="alert">{error}</div>}
+      <form onSubmit={submit}>
+        <label className="field">
+          <span>Código da barbearia</span>
+          <input
+            value={slug}
+            onChange={(e) => setSlug(e.target.value)}
+            placeholder="minha-barbearia"
+            autoCapitalize="none"
+            spellCheck={false}
+            required
+          />
+        </label>
+        <label className="field">
+          <span>Seu telefone (com DDD)</span>
+          <input value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" autoComplete="tel" required />
+        </label>
+        <label className="field">
+          <span>Senha</span>
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete="current-password"
+            required
+          />
+        </label>
+        <button className="lp-btn block" disabled={busy}>{busy ? 'Entrando…' : 'Entrar'}</button>
+      </form>
+      <p className="au-alt">Ainda não usa o Filux? <Link to="/cadastrar">Cadastrar barbearia</Link></p>
+    </AuthShell>
   );
 }

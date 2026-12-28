@@ -1,19 +1,33 @@
 import type { FastifyInstance } from 'fastify';
+import { acceptedPayments } from '../lib/operation.js';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
 import { requireStaff } from '../lib/auth.js';
 import { normalizePhone } from '../lib/phone.js';
 import { AppError } from '../lib/errors.js';
 import * as queue from '../queue/service.js';
+import { startPixFinish } from '../queue/pix.js';
 
 const idParams = z.object({ id: z.coerce.number().int().positive() });
 
 export async function panelRoutes(app: FastifyInstance) {
   app.get('/panel/me', async (req) => {
     const { staff, shop } = await requireStaff(req);
+    const failedMessagesToday = await prisma.notification.count({
+      where: { shopId: shop.id, status: 'failed', createdAt: { gte: new Date(Date.now() - 24 * 60 * 60_000) } },
+    });
     return {
+      failedMessagesToday,
       staff: { id: staff.id, name: staff.name, role: staff.role },
-      shop: { name: shop.name, slug: shop.slug, primaryColor: shop.primaryColor },
+      shop: {
+        name: shop.name,
+        slug: shop.slug,
+        primaryColor: shop.primaryColor,
+        logoUrl: shop.logoUrl,
+        bannerUrl: shop.bannerUrl,
+        acceptedPayments: acceptedPayments(shop),
+        pixAuto: !!shop.mpAccessToken,
+      },
     };
   });
 
@@ -51,12 +65,16 @@ export async function panelRoutes(app: FastifyInstance) {
         discountCents: z.number().int().min(0).default(0),
         payments: z.array(
           z.object({
-            method: z.enum(['cash', 'debit', 'credit', 'pix_manual']),
+            method: z.enum(['cash', 'debit', 'credit', 'pix_manual', 'pix_auto']),
             amountCents: z.number().int().positive(),
           }),
         ),
       })
       .parse(req.body);
+    // Pix automático: gera o QR e o atendimento só fecha quando o Mercado Pago confirmar.
+    if (body.payments.some((p) => p.method === 'pix_auto')) {
+      return { ok: true, pix: await startPixFinish(shop, staff, id, body) };
+    }
     await queue.finishService(shop, staff, id, body);
     return { ok: true };
   });
@@ -87,8 +105,15 @@ export async function panelRoutes(app: FastifyInstance) {
 
   app.patch('/panel/shop/queue-open', async (req) => {
     const { shop } = await requireStaff(req);
-    const { open } = z.object({ open: z.boolean() }).parse(req.body);
-    await queue.setQueueOpen(shop, open);
+    const body = z
+      .object({
+        open: z.boolean(),
+        /** Fechar como pausa temporária (botão "Pausar fila"). */
+        pause: z.boolean().optional(),
+        reason: z.string().trim().max(120, 'Motivo: no máximo 120 caracteres').nullish(),
+      })
+      .parse(req.body);
+    await queue.setQueueOpen(shop, body.open, { pause: body.pause, reason: body.reason });
     return { ok: true };
   });
 }

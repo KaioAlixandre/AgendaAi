@@ -1,5 +1,5 @@
 {
-  "name": "agendaai",
+  "name": "filux",
   "private": true,
   "workspaces": ["apps/*"],
   "scripts": {

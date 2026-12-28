@@ -1,213 +1,451 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { api, brl, getToken, setToken } from '../lib/api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  AlertCircle,
+  BarChart3,
+  CheckCircle2,
+  ChevronRight,
+  Clock,
+  Coins,
+  List,
+  Megaphone,
+  MoreHorizontal,
+  Pause,
+  Play,
+  Plus,
+  Smartphone,
+  Tv,
+  UserPlus,
+  Users,
+  QrCode,
+  X,
+} from 'lucide-react';
+import { api, brl } from '../lib/api';
 import { useShopEvents } from '../lib/socket';
 import type { Service } from '../lib/types';
-import ShopHeader from '../components/ShopHeader';
-import ServicePicker from '../components/ServicePicker';
-import { statusLabel } from './ShopPage';
+import PanelShell, { initials, type PanelMe } from '../components/PanelShell';
+import { FinishModal, ManualModal, PauseModal, PixModal } from '../components/QueueModals';
+import type { PixCharge } from '../lib/types';
 
 interface PanelEntry {
   id: number;
   name: string;
   phone: string | null;
-  status: string;
+  status: 'waiting' | 'called' | 'in_service' | 'done' | 'no_show' | 'cancelled';
   source: 'app' | 'manual';
   position: number | null;
   waitMin: number | null;
   staff: { id: number; name: string } | null;
   joinedAt: string;
+  calledAt: string | null;
   startedAt: string | null;
   finishedAt: string | null;
   durationMin: number;
   totalCents: number;
   items: { name: string; priceCents: number; qty: number }[];
+  pixPending: { id: number; amountCents: number } | null;
+}
+
+interface TeamMember {
+  id: number;
+  name: string;
+  state: 'free' | 'calling' | 'in_service';
+  customer: string | null;
 }
 
 interface PanelData {
-  shop: { name: string; slug: string; queueOpen: boolean; primaryColor: string };
+  shop: {
+    name: string;
+    slug: string;
+    queueOpen: boolean;
+    paused: boolean;
+    pauseReason: string | null;
+    primaryColor: string;
+    logoUrl: string | null;
+  };
+  team: TeamMember[];
   failedMessagesToday: number;
   active: PanelEntry[];
   finished: PanelEntry[];
   newcomerWaitMin: number;
 }
 
-interface Me {
-  staff: { id: number; name: string; role: 'owner' | 'barber' };
-}
+const STATUS_LABEL: Record<PanelEntry['status'], string> = {
+  waiting: 'Aguardando',
+  called: 'Chamado',
+  in_service: 'Em atendimento',
+  done: 'Finalizado',
+  no_show: 'Não veio',
+  cancelled: 'Saiu',
+};
+
+const TEAM_LABEL: Record<TeamMember['state'], string> = {
+  free: 'Livre',
+  calling: 'Chamando',
+  in_service: 'Em atendimento',
+};
 
 const hhmm = (iso: string | null) =>
   iso ? new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '';
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+const services = (e: PanelEntry) => e.items.map((i) => i.name).join(' + ');
+
+/** Relógio que atualiza a cada 30s, para os "há X min". */
+function useNow() {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
+  return now;
+}
+const minutesSince = (iso: string | null, now: number) =>
+  iso ? Math.max(0, Math.floor((now - new Date(iso).getTime()) / 60_000)) : 0;
 
 export default function PanelPage() {
-  const navigate = useNavigate();
-  const [me, setMe] = useState<Me | null>(null);
+  return (
+    <PanelShell title="Atendimento" titleExtra={<QueueBadgeSlot />} actions={<TopActionsSlot />} mobileHeaderExtra={<QueueBadgeSlot mobile />}>
+      {(me) => <Attendance me={me} />}
+    </PanelShell>
+  );
+}
+
+// O topo é renderizado pela moldura, mas o estado da fila vive na página:
+// os "slots" leem de um store simples compartilhado.
+type Store = { data: PanelData | null; toggle: () => void; busy: boolean };
+const store = { current: { data: null, toggle: () => {}, busy: false } as Store, listeners: new Set<() => void>() };
+function publish(s: Store) {
+  store.current = s;
+  store.listeners.forEach((l) => l());
+}
+function useStore() {
+  const [, force] = useState(0);
+  useEffect(() => {
+    const l = () => force((n) => n + 1);
+    store.listeners.add(l);
+    return () => {
+      store.listeners.delete(l);
+    };
+  }, []);
+  return store.current;
+}
+
+function QueueBadgeSlot({ mobile }: { mobile?: boolean }) {
+  const { data, toggle, busy } = useStore();
+  if (!data) return null;
+  const { queueOpen: open, paused, pauseReason } = data.shop;
+  const label = open ? 'Fila aberta' : paused ? 'Fila pausada' : 'Fila fechada';
+  const tone = open ? 'open' : paused ? 'called' : 'closed';
+  const title = paused && pauseReason ? `Motivo: ${pauseReason}` : undefined;
+  if (mobile) {
+    // No celular o selo também serve para pausar/abrir (pausar abre a janela do motivo).
+    return (
+      <button
+        className={`pill pill-btn ${tone}`}
+        title={title}
+        disabled={busy}
+        onClick={() => (open || confirm('Abrir a fila?')) && toggle()}
+      >
+        <span className="dot" /> {label}
+      </button>
+    );
+  }
+  return (
+    <span className={`pill lg ${tone}`} title={title}>
+      <span className="dot" /> {label}
+      {title && <small style={{ fontWeight: 500 }}>· {pauseReason}</small>}
+    </span>
+  );
+}
+
+function TopActionsSlot() {
+  const { data, toggle, busy } = useStore();
+  if (!data) return null;
+  return (
+    <>
+      <button className="pn-btn outline" disabled={busy} onClick={toggle}>
+        {data.shop.queueOpen ? (
+          <><Pause size={18} fill="var(--primary)" color="var(--primary)" /> Pausar fila</>
+        ) : (
+          <><Play size={18} fill="var(--green)" color="var(--green)" /> Abrir fila</>
+        )}
+      </button>
+      <a className="pn-btn outline" href={`/tv/${data.shop.slug}`} target="_blank" rel="noreferrer">
+        <Tv size={18} /> Modo TV
+      </a>
+    </>
+  );
+}
+
+function Attendance({ me }: { me: PanelMe }) {
   const [data, setData] = useState<PanelData | null>(null);
-  const [services, setServices] = useState<Service[]>([]);
+  const [svc, setSvc] = useState<Service[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [finishing, setFinishing] = useState<PanelEntry | null>(null);
+  const [pixView, setPixView] = useState<{ name: string; charge: PixCharge } | null>(null);
+
+  // Reabre o QR de um Pix que ainda espera pagamento.
+  async function openPix(e: PanelEntry) {
+    if (!e.pixPending) return;
+    try {
+      setPixView({ name: e.name, charge: await api<PixCharge>(`/panel/pix/${e.pixPending.id}`, { auth: 'staff' }) });
+    } catch (err) {
+      alert((err as Error).message);
+    }
+  }
   const [manualOpen, setManualOpen] = useState(false);
+  const [pausing, setPausing] = useState(false);
+  const now = useNow();
 
   const load = useCallback(async () => {
     try {
       setData(await api<PanelData>('/panel/queue', { auth: 'staff' }));
     } catch (e) {
-      if (!getToken('staff')) navigate('/painel/login');
-      else setError((e as Error).message);
+      setError((e as Error).message);
     }
-  }, [navigate]);
+  }, []);
 
   useEffect(() => {
-    if (!getToken('staff')) return navigate('/painel/login');
-    api<Me>('/panel/me', { auth: 'staff' }).then(setMe).catch(() => navigate('/painel/login'));
-    api<Service[]>('/panel/services', { auth: 'staff' }).then(setServices).catch(() => {});
     load();
-  }, [load, navigate]);
+    api<Service[]>('/panel/services', { auth: 'staff' }).then(setSvc).catch(() => {});
+  }, [load]);
 
-  useShopEvents(data?.shop.slug, () => load());
+  useShopEvents(me.shop.slug, () => load(), () => load());
 
-  async function run(fn: () => Promise<unknown>) {
-    setBusy(true);
-    setError('');
-    try {
-      await fn();
-      await load();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
+  const run = useCallback(
+    async (fn: () => Promise<unknown>) => {
+      setBusy(true);
+      setError('');
+      try {
+        await fn();
+        await load();
+      } catch (e) {
+        setError((e as Error).message);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load],
+  );
 
-  if (!data || !me) return <div className="page center muted"><p>Carregando…</p></div>;
+  const toggle = useCallback(() => {
+    if (!data) return;
+    // Pausar pergunta o motivo; abrir é direto.
+    if (data.shop.queueOpen) setPausing(true);
+    else run(() => api('/panel/shop/queue-open', { method: 'PATCH', body: { open: true }, auth: 'staff' }));
+  }, [data, run]);
 
-  const { shop, active, finished } = data;
-  const mine = active.find((e) => e.staff?.id === me.staff.id && e.status !== 'waiting');
-  const done = finished.filter((e) => e.status === 'done');
+  useEffect(() => {
+    publish({ data, toggle, busy });
+  }, [data, toggle, busy]);
+  useEffect(() => () => publish({ data: null, toggle: () => {}, busy: false }), []);
+
+  if (!data) return <div className="pn-loading">{error || 'Carregando…'}</div>;
+
+  const waiting = data.active.filter((e) => e.status === 'waiting');
+  const inProgress = data.active.filter((e) => e.status !== 'waiting');
+  const mine = inProgress.find((e) => e.staff?.id === me.staff.id);
+  const done = data.finished.filter((e) => e.status === 'done');
   const dayTotal = done.reduce((s, e) => s + e.totalCents, 0);
+  // Na lista: primeiro quem está sendo atendido/chamado, depois a fila na ordem.
+  const rows = [...inProgress, ...waiting];
+
+  const callNext = () => run(() => api('/panel/queue/next', { method: 'POST', auth: 'staff' }));
+  const start = (e: PanelEntry) => run(() => api(`/panel/queue/${e.id}/start`, { method: 'POST', auth: 'staff' }));
+  const noShow = (e: PanelEntry) => {
+    if (confirm(`Marcar ${e.name} como não compareceu? Ele sai da fila e recebe um aviso.`)) {
+      run(() => api(`/panel/queue/${e.id}/no-show`, { method: 'POST', auth: 'staff' }));
+    }
+  };
 
   return (
-    <div className="page wide">
-      <ShopHeader
-        name={shop.name}
-        color={shop.primaryColor}
-        right={
-          <>
-            <span className="muted">{me.staff.name}</span>
-            {me.staff.role === 'owner' && <Link className="btn ghost sm" to="/painel/config">⚙ Configurações</Link>}
-            <button
-              className="btn ghost sm"
-              onClick={() => {
-                setToken('staff', null);
-                navigate('/painel/login');
-              }}
-            >
-              Sair
-            </button>
-          </>
-        }
-      />
+    <div className="att">
+      {error && <div className="pn-error">{error}</div>}
 
-      <div className="toolbar">
-        <button className="btn ok" disabled={busy || !!mine} onClick={() => run(() => api('/panel/queue/next', { method: 'POST', auth: 'staff' }))}>
-          📣 Chamar próximo
+      {/* Ações principais */}
+      <div className="att-actions">
+        <button className="pn-btn xl att-call" disabled={busy || !!mine || waiting.length === 0} onClick={callNext}>
+          <Megaphone size={28} /> Chamar próximo
         </button>
-        <button className="btn ghost" onClick={() => setManualOpen(true)}>＋ Encaixe</button>
-        <button
-          className={`btn ${shop.queueOpen ? 'ghost' : ''}`}
-          disabled={busy}
-          onClick={() =>
-            run(() => api('/panel/shop/queue-open', { method: 'PATCH', body: { open: !shop.queueOpen }, auth: 'staff' }))
-          }
-        >
-          {shop.queueOpen ? '⏸ Pausar fila' : '▶ Abrir fila'}
+        <button className="pn-btn outline att-manual" onClick={() => setManualOpen(true)}>
+          <Plus size={22} color="var(--primary)" /> Encaixe
         </button>
-        <div className="spacer" />
-        <span className={`badge ${shop.queueOpen ? 'open' : 'closed'}`}>{shop.queueOpen ? 'Fila aberta' : 'Fila pausada'}</span>
-        <a className="btn ghost sm" href={`/tv/${shop.slug}`} target="_blank" rel="noreferrer">Modo TV</a>
-        <Link className="btn ghost sm" to={`/b/${shop.slug}`} target="_blank">Página do cliente</Link>
+        <div className="att-summary">
+          <Users size={34} className="att-summary-icon" />
+          <div>
+            <strong>{waiting.length} aguardando</strong>
+            <span>Próximo a entrar: ~{data.newcomerWaitMin} min</span>
+          </div>
+        </div>
+        <div className="att-summary-m">
+          <Users size={18} /> {waiting.length} aguardando • Próximo: ~{data.newcomerWaitMin} min
+        </div>
       </div>
 
-      {error && <div className="error">{error}</div>}
-      {data.failedMessagesToday > 0 && (
-        <div className="warn-box" style={{ marginBottom: 14 }}>
-          ⚠ {data.failedMessagesToday} mensagem(ns) de WhatsApp falharam nas últimas 24h — alguns clientes podem não ter
-          sido avisados.{' '}
-          {me.staff.role === 'owner' ? <Link to="/painel/config">Ver detalhes</Link> : 'Avise o dono da barbearia.'}
-        </div>
-      )}
-
-      <div className="panel-grid">
-        <div>
-          <div className="card">
-            <h2>Fila de hoje ({active.filter((e) => e.status === 'waiting').length} aguardando • próximo a entrar espera ~{data.newcomerWaitMin} min)</h2>
-            {active.length === 0 && <p className="muted">Ninguém na fila.</p>}
-            <ul className="list">
-              {active.map((e) => (
-                <li key={e.id} style={e.id === mine?.id ? { background: '#fffbeb', margin: '0 -16px', padding: '12px 16px' } : undefined}>
-                  <div className="pos">{e.position ?? '•'}</div>
-                  <div className="grow">
-                    <strong>{e.name}</strong> {e.source === 'manual' && <span className="muted">(encaixe)</span>}
-                    <small>
-                      {e.items.map((i) => i.name).join(' + ')} • {brl(e.totalCents)} • {e.durationMin} min
-                      {e.status === 'waiting' && ` • espera ~${e.waitMin} min`}
-                      {e.staff && e.status !== 'waiting' && ` • ${e.staff.name}`}
-                      {e.startedAt && ` • desde ${hhmm(e.startedAt)}`}
-                    </small>
+      <div className="att-grid">
+        <div className="att-left">
+          {/* Meu atendimento */}
+          <section className={`att-mine ${mine ? '' : 'empty'}`}>
+            <div className="att-mine-head">
+              <span className="att-dot" />
+              <strong>Meu atendimento</strong>
+              <div className="grow" />
+              {mine && <MineTimer entry={mine} now={now} className="att-timer-desk" />}
+            </div>
+            {mine ? (
+              <>
+                <div className="att-mine-body">
+                  <div className="att-avatar">{initials(mine.name)}</div>
+                  <div className="att-mine-info">
+                    <strong>{mine.name}</strong>
+                    <span>
+                      {services(mine)} • {mine.durationMin} min • {brl(mine.totalCents)}
+                    </span>
+                    <MineTimer entry={mine} now={now} className="att-timer-mob" />
                   </div>
-                  <span className={`badge ${e.status}`}>{statusLabel(e.status)}</span>
-                  <div className="btn-row">
-                    {e.status === 'called' && (
-                      <button className="btn sm" disabled={busy} onClick={() => run(() => api(`/panel/queue/${e.id}/start`, { method: 'POST', auth: 'staff' }))}>
-                        Iniciar
+                </div>
+                <div className="att-mine-btns">
+                  {mine.status === 'called' ? (
+                    <>
+                      <button className="pn-btn" disabled={busy} onClick={() => start(mine)}>
+                        <Play size={16} fill="#fff" /> Iniciar atendimento
                       </button>
-                    )}
-                    {e.status === 'in_service' && (
-                      <button className="btn sm ok" disabled={busy} onClick={() => setFinishing(e)}>Finalizar</button>
-                    )}
-                    {(e.status === 'waiting' || e.status === 'called') && (
-                      <button
-                        className="btn sm ghost"
-                        disabled={busy}
-                        onClick={() => {
-                          if (confirm(`Marcar ${e.name} como não compareceu? Ele sai da fila.`)) {
-                            run(() => api(`/panel/queue/${e.id}/no-show`, { method: 'POST', auth: 'staff' }));
-                          }
-                        }}
-                      >
-                        Pular
+                      <button className="pn-btn danger-outline" disabled={busy} onClick={() => noShow(mine)}>
+                        <X size={18} /> Não compareceu
                       </button>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </div>
+                    </>
+                  ) : mine.pixPending ? (
+                    <button className="pn-btn" disabled={busy} onClick={() => openPix(mine)}>
+                      <QrCode size={18} /> Aguardando Pix de {brl(mine.pixPending.amountCents)}
+                    </button>
+                  ) : (
+                    <button className="pn-btn ok" disabled={busy} onClick={() => setFinishing(mine)}>
+                      <CheckCircle2 size={18} /> Finalizar e cobrar
+                    </button>
+                  )}
+                </div>
+              </>
+            ) : (
+              <p className="att-mine-none">
+                Nenhum cliente com você agora.{' '}
+                {waiting.length > 0 ? 'Toque em “Chamar próximo” para chamar o primeiro da fila.' : 'A fila está vazia.'}
+              </p>
+            )}
+          </section>
+
+          {/* Fila */}
+          <section className="pn-card att-queue">
+            <h2 className="pn-card-title">
+              <List size={20} /> Fila de clientes
+            </h2>
+            {rows.length === 0 ? (
+              <p className="att-muted">Ninguém na fila agora.</p>
+            ) : (
+              <>
+                <table className="att-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Cliente</th>
+                      <th>Serviço(s)</th>
+                      <th>Duração</th>
+                      <th>Valor</th>
+                      <th>Espera estimada</th>
+                      <th>Entrada</th>
+                      <th>Status</th>
+                      <th aria-label="Ações" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((e) => (
+                      <tr key={e.id} className={e.id === mine?.id ? 'mine' : ''}>
+                        <td className="num">{e.position ?? '–'}</td>
+                        <td className="wrap">
+                          <span className="att-name">{e.name}</span>
+                          {e.source === 'manual' && <span className="att-tag" title="Encaixe manual"><UserPlus size={13} /></span>}
+                          {e.source === 'app' && <span className="att-tag" title="Entrou pelo app"><Smartphone size={13} /></span>}
+                        </td>
+                        <td className="wrap">{services(e)}</td>
+                        <td>{e.durationMin} min</td>
+                        <td>{brl(e.totalCents)}</td>
+                        <td>{e.status === 'waiting' ? `~${e.waitMin} min` : e.staff?.name ?? '–'}</td>
+                        <td>{hhmm(e.joinedAt)}</td>
+                        <td>
+                          <span className={`pill ${e.status}`}>{STATUS_LABEL[e.status]}</span>
+                        </td>
+                        <td>
+                          <RowMenu entry={e} busy={busy} onStart={start} onFinish={(e) => (e.pixPending ? openPix(e) : setFinishing(e))} onNoShow={noShow} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+
+                {/* Versão celular da lista */}
+                <ul className="att-cards">
+                  {rows.map((e) => (
+                    <li key={e.id}>
+                      <span className="att-pos">{e.position ?? '•'}</span>
+                      <div className="grow">
+                        <strong>{e.name}</strong>
+                        <span>
+                          {brl(e.totalCents)} • {e.durationMin} min
+                        </span>
+                      </div>
+                      <span className={`pill ${e.status}`}>{STATUS_LABEL[e.status]}</span>
+                      <RowMenu entry={e} busy={busy} onStart={start} onFinish={(e) => (e.pixPending ? openPix(e) : setFinishing(e))} onNoShow={noShow} />
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </section>
+
+          {data.failedMessagesToday > 0 &&
+            (me.staff.role === 'owner' ? (
+              <Link to="/painel/config" className="pn-alert">
+                <AlertCircle size={20} fill="#f59e0b" color="#fff" />
+                <span className="grow">
+                  {data.failedMessagesToday} {data.failedMessagesToday === 1 ? 'mensagem' : 'mensagens'} de WhatsApp
+                  falharam hoje • Ver detalhes
+                </span>
+                <ChevronRight size={18} />
+              </Link>
+            ) : (
+              <div className="pn-alert">
+                <AlertCircle size={20} fill="#f59e0b" color="#fff" />
+                <span className="grow">
+                  {data.failedMessagesToday} mensagens de WhatsApp falharam hoje. Avise o dono da barbearia.
+                </span>
+              </div>
+            ))}
         </div>
 
-        <div>
-          <div className="stats" style={{ marginBottom: 14 }}>
-            <div className="stat"><div className="label">Atendidos hoje</div><div className="value">{done.length}</div></div>
-            <div className="stat"><div className="label">Faturado hoje</div><div className="value" style={{ fontSize: '1.4rem' }}>{brl(dayTotal)}</div></div>
+        {/* Coluna da direita */}
+        <aside className="att-right">
+          <div className="pn-card att-kpi">
+            <span><BarChart3 size={20} color="var(--primary)" /> Atendidos hoje</span>
+            <strong>{done.length}</strong>
           </div>
-          <div className="card">
-            <h2>Encerrados hoje</h2>
-            {finished.length === 0 && <p className="muted">Nada ainda.</p>}
-            <ul className="list">
-              {finished.map((e) => (
-                <li key={e.id}>
-                  <div className="grow">
-                    {e.name}
-                    <small>{e.items.map((i) => i.name).join(' + ')}{e.staff && ` • ${e.staff.name}`} {hhmm(e.finishedAt)}</small>
-                  </div>
-                  {e.status === 'done' && <span>{brl(e.totalCents)}</span>}
-                  <span className={`badge ${e.status}`}>{statusLabel(e.status)}</span>
-                </li>
-              ))}
-            </ul>
+          <div className="pn-card att-kpi">
+            <span><Coins size={20} color="#d97706" /> Faturado hoje</span>
+            <strong>{brl(dayTotal)}</strong>
           </div>
-        </div>
+          <div className="pn-card att-team">
+            <h2 className="pn-card-title"><Users size={18} /> Equipe</h2>
+            {data.team.map((t) => (
+              <div key={t.id} className="att-member">
+                <span className={`att-status ${t.state}`} />
+                <div>
+                  <strong>{t.name}</strong>
+                  <span className={`att-state ${t.state}`}>{TEAM_LABEL[t.state]}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+          <FinishedCard finished={data.finished} />
+        </aside>
       </div>
 
       {finishing && (
@@ -220,9 +458,38 @@ export default function PanelPage() {
           }}
         />
       )}
+      {pixView && (
+        <PixModal
+          name={pixView.name}
+          initial={pixView.charge}
+          onClose={() => {
+            setPixView(null);
+            load();
+          }}
+          onPaid={() => {
+            setPixView(null);
+            load();
+          }}
+          onBack={() => {
+            const e = data?.active.find((x) => x.id === pixView.charge.entryId);
+            setPixView(null);
+            if (e) setFinishing({ ...e, pixPending: null });
+            load();
+          }}
+        />
+      )}
+      {pausing && (
+        <PauseModal
+          onClose={() => setPausing(false)}
+          onDone={() => {
+            setPausing(false);
+            load();
+          }}
+        />
+      )}
       {manualOpen && (
         <ManualModal
-          services={services}
+          services={svc}
           onClose={() => setManualOpen(false)}
           onDone={() => {
             setManualOpen(false);
@@ -234,136 +501,108 @@ export default function PanelPage() {
   );
 }
 
-const METHODS = [
-  { value: 'pix_manual', label: 'Pix' },
-  { value: 'cash', label: 'Dinheiro' },
-  { value: 'debit', label: 'Débito' },
-  { value: 'credit', label: 'Crédito' },
-];
+function MineTimer({ entry, now, className }: { entry: PanelEntry; now: number; className: string }) {
+  return (
+    <span className={`pill ${entry.status} ${className}`}>
+      <Clock size={15} />
+      {entry.status === 'called'
+        ? `Chamado há ${minutesSince(entry.calledAt, now)} min`
+        : `Em atendimento há ${minutesSince(entry.startedAt, now)} min`}
+    </span>
+  );
+}
 
-const toCents = (v: string) => Math.round(parseFloat(v.replace(',', '.') || '0') * 100);
-const fromCents = (c: number) => (c / 100).toFixed(2).replace('.', ',');
+/** Menu "…" de cada linha, com as ações possíveis no status atual. */
+function RowMenu({
+  entry,
+  busy,
+  onStart,
+  onFinish,
+  onNoShow,
+}: {
+  entry: PanelEntry;
+  busy: boolean;
+  onStart: (e: PanelEntry) => void;
+  onFinish: (e: PanelEntry) => void;
+  onNoShow: (e: PanelEntry) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
 
-function FinishModal({ entry, onClose, onDone }: { entry: PanelEntry; onClose: () => void; onDone: () => void }) {
-  const [discount, setDiscount] = useState('0,00');
-  const total = Math.max(0, entry.totalCents - toCents(discount));
-  const [rows, setRows] = useState([{ method: 'pix_manual', amount: fromCents(entry.totalCents) }]);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const close = (ev: MouseEvent) => {
+      if (!ref.current?.contains(ev.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [open]);
 
-  const paid = rows.reduce((s, r) => s + toCents(r.amount), 0);
-  const diff = total - paid;
-
-  function setRow(i: number, patch: Partial<(typeof rows)[number]>) {
-    setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const actions: { label: string; fn: () => void; danger?: boolean }[] = [];
+  if (entry.status === 'called') actions.push({ label: 'Iniciar atendimento', fn: () => onStart(entry) });
+  if (entry.status === 'in_service') actions.push({ label: 'Finalizar e cobrar', fn: () => onFinish(entry) });
+  if (entry.status === 'waiting' || entry.status === 'called') {
+    actions.push({ label: 'Não compareceu', fn: () => onNoShow(entry), danger: true });
   }
-
-  // Ao mudar o desconto com uma forma só, ajusta o valor automaticamente.
-  function changeDiscount(v: string) {
-    setDiscount(v);
-    if (rows.length === 1) setRows([{ ...rows[0], amount: fromCents(Math.max(0, entry.totalCents - toCents(v))) }]);
+  if (entry.phone) {
+    actions.push({ label: 'Abrir WhatsApp', fn: () => window.open(`https://wa.me/${entry.phone}`, '_blank') });
   }
-
-  async function confirm() {
-    setBusy(true);
-    setError('');
-    try {
-      await api(`/panel/queue/${entry.id}/finish`, {
-        method: 'POST',
-        auth: 'staff',
-        body: {
-          discountCents: toCents(discount),
-          payments: rows.filter((r) => toCents(r.amount) > 0).map((r) => ({ method: r.method, amountCents: toCents(r.amount) })),
-        },
-      });
-      onDone();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
+  if (actions.length === 0) return null;
 
   return (
-    <div className="modal-bg" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <h2>Finalizar • {entry.name}</h2>
-        {entry.items.map((i, k) => (
-          <div className="totals" key={k}><span>{i.name}</span><span>{brl(i.priceCents * i.qty)}</span></div>
-        ))}
-        <label className="field" style={{ marginTop: 8 }}>
-          <span>Desconto (R$)</span>
-          <input value={discount} onChange={(e) => changeDiscount(e.target.value)} inputMode="decimal" />
-        </label>
-        <div className="totals big"><span>Total</span><span>{brl(total)}</span></div>
-
-        <h2 style={{ marginTop: 14 }}>Pagamento</h2>
-        {rows.map((r, i) => (
-          <div className="pay-row" key={i}>
-            <select value={r.method} onChange={(e) => setRow(i, { method: e.target.value })}>
-              {METHODS.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
-            </select>
-            <input value={r.amount} onChange={(e) => setRow(i, { amount: e.target.value })} inputMode="decimal" />
-            <button className="btn ghost sm" disabled={rows.length === 1} onClick={() => setRows(rows.filter((_, j) => j !== i))}>✕</button>
-          </div>
-        ))}
-        <button
-          className="btn ghost sm"
-          onClick={() => setRows([...rows, { method: 'cash', amount: fromCents(Math.max(0, diff)) }])}
-        >
-          ＋ Dividir pagamento
-        </button>
-        {diff !== 0 && (
-          <p style={{ color: 'var(--danger)' }}>
-            {diff > 0 ? `Faltam ${brl(diff)}` : `Passou ${brl(-diff)} do total`}
-          </p>
-        )}
-        {error && <div className="error" style={{ marginTop: 12 }}>{error}</div>}
-        <div className="btn-row" style={{ marginTop: 14 }}>
-          <button className="btn ok" disabled={busy || diff !== 0} onClick={confirm}>Confirmar pagamento</button>
-          <button className="btn ghost" onClick={onClose}>Cancelar</button>
+    <div className="row-menu" ref={ref}>
+      <button className="pn-icon-btn" disabled={busy} onClick={() => setOpen(!open)} aria-label="Ações">
+        <MoreHorizontal size={18} />
+      </button>
+      {open && (
+        <div className="row-menu-pop">
+          {actions.map((a) => (
+            <button
+              key={a.label}
+              className={a.danger ? 'danger' : ''}
+              onClick={() => {
+                setOpen(false);
+                a.fn();
+              }}
+            >
+              {a.label}
+            </button>
+          ))}
         </div>
-      </div>
+      )}
     </div>
   );
 }
 
-function ManualModal({ services, onClose, onDone }: { services: Service[]; onClose: () => void; onDone: () => void }) {
-  const [name, setName] = useState('');
-  const [phone, setPhone] = useState('');
-  const [selected, setSelected] = useState<number[]>([]);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  async function save() {
-    setBusy(true);
-    setError('');
-    try {
-      await api('/panel/queue/manual', { method: 'POST', auth: 'staff', body: { name, phone, serviceIds: selected } });
-      onDone();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
+function FinishedCard({ finished }: { finished: PanelEntry[] }) {
+  const [open, setOpen] = useState(false);
+  const noShow = finished.filter((e) => e.status === 'no_show').length;
+  const left = finished.filter((e) => e.status === 'cancelled').length;
   return (
-    <div className="modal-bg" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <h2>Encaixe manual</h2>
-        {error && <div className="error">{error}</div>}
-        <label className="field"><span>Nome</span><input value={name} onChange={(e) => setName(e.target.value)} /></label>
-        <label className="field">
-          <span>WhatsApp (opcional, para receber avisos)</span>
-          <input value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" />
-        </label>
-        <ServicePicker services={services} selected={selected} onChange={setSelected} />
-        <div className="btn-row">
-          <button className="btn" disabled={busy || !name.trim() || !selected.length} onClick={save}>Adicionar à fila</button>
-          <button className="btn ghost" onClick={onClose}>Cancelar</button>
-        </div>
-      </div>
+    <div className="pn-card att-kpi">
+      <button className="att-kpi-btn" onClick={() => setOpen(!open)}>
+        <span><CheckCircle2 size={20} fill="var(--green)" color="#fff" /> Encerrados hoje</span>
+        <ChevronRight size={18} className={open ? 'rot' : ''} />
+      </button>
+      <strong>{finished.length}</strong>
+      {(noShow > 0 || left > 0) && (
+        <small className="att-muted">
+          {plural(finished.length - noShow - left, 'finalizado', 'finalizados')}
+          {noShow ? ` • ${plural(noShow, 'não veio', 'não vieram')}` : ''}
+          {left ? ` • ${plural(left, 'saiu', 'saíram')}` : ''}
+        </small>
+      )}
+      {open && (
+        <ul className="att-finished">
+          {finished.map((e) => (
+            <li key={e.id}>
+              <span className="att-muted">{hhmm(e.finishedAt ?? e.joinedAt)}</span>
+              <span className="grow">{e.name}</span>
+              {e.status === 'done' ? <span>{brl(e.totalCents)}</span> : <span className={`pill ${e.status}`}>{STATUS_LABEL[e.status]}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

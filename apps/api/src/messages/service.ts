@@ -1,7 +1,8 @@
 import type { NotificationType, Shop } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
+import { formatOpeningHours, scheduleStatus } from '../lib/operation.js';
 import { PermanentSendError, providerFor } from './provider.js';
-import { DEFAULT_TEMPLATES, maskCodes, render } from './templates.js';
+import { DEFAULT_TEMPLATES, maskCodes, render, waitText } from './templates.js';
 
 const MAX_ATTEMPTS = 5;
 /** Espera antes da próxima tentativa: 15s, 30s, 45s... */
@@ -19,6 +20,11 @@ export async function renderMessage(shop: Shop, type: NotificationType, vars: Re
   return render(custom?.body ?? DEFAULT_TEMPLATES[type], {
     barbearia: shop.name,
     link: `${publicBaseUrl()}/b/${shop.slug}`,
+    horarios: formatOpeningHours(shop),
+    // Linha pronta do motivo da pausa; vazia quando não há motivo.
+    motivo: shop.pauseReason ? `\n*Motivo:* ${shop.pauseReason}` : '',
+    proxima_abertura: scheduleStatus(shop)?.label ?? 'Sem horário de funcionamento cadastrado',
+    ...('posicao' in vars ? { espera: waitText(type, Number(vars.posicao), Number(vars.tempo)) } : {}),
     ...vars,
   });
 }

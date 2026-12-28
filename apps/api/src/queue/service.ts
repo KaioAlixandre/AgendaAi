@@ -2,9 +2,10 @@ import type { PaymentMethod, Prisma, Shop, Staff } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import { todayIn } from '../lib/date.js';
 import { AppError } from '../lib/errors.js';
-import { emitToShop } from '../lib/realtime.js';
+import { acceptedPayments, assertAccepted, publicOperation, scheduleStatus } from '../lib/operation.js';
+import { emitToShop, watchedShops } from '../lib/realtime.js';
 import { enqueueMessage } from '../messages/service.js';
-import { estimateNewcomer, estimateQueue, publicName, shouldNotifyAlmost, type Estimate } from './logic.js';
+import { estimateNewcomer, estimateQueue, publicName, shouldNotifyAlmost, pauseInfo, type Estimate } from './logic.js';
 
 const ACTIVE = ['waiting', 'called', 'in_service'] as const;
 
@@ -14,7 +15,7 @@ const entryInclude = {
   staff: { select: { id: true, name: true } },
 } satisfies Prisma.QueueEntryInclude;
 
-type FullEntry = Prisma.QueueEntryGetPayload<{ include: typeof entryInclude }>;
+export type FullEntry = Prisma.QueueEntryGetPayload<{ include: typeof entryInclude }>;
 
 export const entryName = (e: FullEntry) => e.customer?.name ?? e.guestName ?? 'Cliente';
 export const entryPhone = (e: FullEntry) => e.customer?.phone ?? e.guestPhone ?? null;
@@ -45,6 +46,7 @@ async function barberCount(shopId: number) {
 }
 
 interface Computed {
+  barbers: number;
   entries: FullEntry[];
   estimates: Map<number, Estimate>;
   newcomerWaitMin: number;
@@ -60,12 +62,15 @@ async function compute(shop: Shop, now = new Date()): Promise<Computed> {
     durationMin: entryDuration(e),
   }));
   const estimates = new Map(estimateQueue(logic, barbers, now).map((x) => [x.id, x]));
-  return { entries, estimates, newcomerWaitMin: estimateNewcomer(logic, barbers, now) };
+  return { barbers, entries, estimates, newcomerWaitMin: estimateNewcomer(logic, barbers, now) };
 }
 
 function toPublic(shop: Shop, c: Computed) {
   return {
     open: shop.queueOpen,
+    ...pauseInfo(shop),
+    /** Barbeiros atendendo agora (ativos e com "Atendendo" ligado). */
+    barbers: c.barbers,
     waitingCount: c.estimates.size,
     newcomerWaitMin: c.newcomerWaitMin,
     entries: c.entries.map((e) => ({
@@ -87,11 +92,25 @@ export async function publicShop(shop: Shop) {
   const services = await prisma.service.findMany({
     where: { shopId: shop.id, active: true },
     orderBy: [{ sort: 'asc' }, { id: 'asc' }],
-    select: { id: true, name: true, priceCents: true, durationMin: true },
+    select: { id: true, name: true, priceCents: true, durationMin: true, imageUrl: true },
+  });
+  const products = await prisma.product.findMany({
+    where: { shopId: shop.id, active: true },
+    orderBy: { name: 'asc' },
+    select: { id: true, name: true, priceCents: true, imageUrl: true, stockQty: true },
   });
   return {
-    shop: { name: shop.name, slug: shop.slug, logoUrl: shop.logoUrl, primaryColor: shop.primaryColor },
+    shop: {
+      name: shop.name,
+      slug: shop.slug,
+      logoUrl: shop.logoUrl,
+      bannerUrl: shop.bannerUrl,
+      primaryColor: shop.primaryColor,
+      whatsapp: shop.whatsappPhone?.replace(/\D/g, '') || null,
+    },
+    ...publicOperation(shop),
     services,
+    products,
     queue: await publicSnapshot(shop),
   };
 }
@@ -100,7 +119,7 @@ export async function publicShop(shop: Shop) {
  * Depois de qualquer mudança: recalcula, dispara avisos de proximidade e avisa
  * todas as telas pela sala da barbearia.
  */
-async function afterChange(shop: Shop, opts: { justJoinedId?: number } = {}) {
+export async function afterChange(shop: Shop, opts: { justJoinedId?: number } = {}) {
   const fresh = await prisma.shop.findUniqueOrThrow({ where: { id: shop.id } });
   const c = await compute(fresh);
 
@@ -113,7 +132,8 @@ async function afterChange(shop: Shop, opts: { justJoinedId?: number } = {}) {
     if (e.id === opts.justJoinedId) {
       // A confirmação de entrada já informa posição e tempo; não manda "almost" em seguida.
       await enqueueMessage(fresh, 'joined', entryPhone(e), vars, e.id);
-      if (near) await prisma.queueEntry.update({ where: { id: e.id }, data: { notifiedAt: new Date() } });
+      // O 1º da fila já foi avisado de que pode vir: também não recebe o "almost".
+      if (near || est.position === 1) await prisma.queueEntry.update({ where: { id: e.id }, data: { notifiedAt: new Date() } });
     } else if (near) {
       // updateMany condicional evita aviso duplicado se duas mudanças rodarem juntas.
       const { count } = await prisma.queueEntry.updateMany({
@@ -125,6 +145,26 @@ async function afterChange(shop: Shop, opts: { justJoinedId?: number } = {}) {
   }
 
   emitToShop(fresh.slug, 'queue:updated', toPublic(fresh, c));
+}
+
+const lastTick = new Map<string, string>();
+
+/**
+ * A espera diminui com o relógio, mesmo sem ninguém mexer na fila: recalcula para as
+ * barbearias com tela aberta e avisa só quando algum número mudou. Não envia mensagens.
+ */
+export async function tickQueues() {
+  const slugs = watchedShops();
+  for (const slug of lastTick.keys()) if (!slugs.includes(slug)) lastTick.delete(slug);
+  if (!slugs.length) return;
+  const shops = await prisma.shop.findMany({ where: { slug: { in: slugs }, status: 'active' } });
+  for (const shop of shops) {
+    const queue = await publicSnapshot(shop);
+    const key = JSON.stringify(queue);
+    if (lastTick.get(shop.slug) === key) continue;
+    lastTick.set(shop.slug, key);
+    emitToShop(shop.slug, 'queue:updated', queue);
+  }
 }
 
 // ---------------------------------------------------------------- cliente
@@ -141,6 +181,22 @@ async function loadServices(shopId: number, serviceIds: number[]) {
     priceCents: s.priceCents,
     durationMin: s.durationMin,
   }));
+}
+
+/** Produtos do carrinho: confere se existem, estão ativos e têm estoque (a baixa é na cobrança). */
+export async function loadProducts(shopId: number, lines: { productId: number; qty: number }[]) {
+  const merged = new Map<number, number>();
+  for (const l of lines) merged.set(l.productId, (merged.get(l.productId) ?? 0) + l.qty);
+  if (!merged.size) return [];
+  const products = await prisma.product.findMany({ where: { shopId, active: true, id: { in: [...merged.keys()] } } });
+  return [...merged].map(([id, qty]) => {
+    const p = products.find((x) => x.id === id);
+    if (!p) throw new AppError(400, 'Produto indisponível');
+    if (p.stockQty < qty) {
+      throw new AppError(409, p.stockQty ? `Só temos ${p.stockQty} de ${p.name} em estoque` : `${p.name} está esgotado`);
+    }
+    return { type: 'product' as const, refId: p.id, nameSnapshot: p.name, priceCents: p.priceCents, durationMin: 0, qty };
+  });
 }
 
 async function findActiveFor(shop: Shop, customerId: number) {
@@ -166,15 +222,31 @@ export async function myEntry(shop: Shop, customerId: number) {
     position: est?.position ?? null,
     waitMin: est?.waitMin ?? null,
     staffName: entry.staff?.name ?? null,
-    items: entry.items.map((i) => ({ refId: i.refId, name: i.nameSnapshot, priceCents: i.priceCents })),
+    items: entry.items.map((i) => ({ type: i.type, refId: i.refId, name: i.nameSnapshot, priceCents: i.priceCents, qty: i.qty })),
     totalCents: entryTotal(entry),
+    pix: await pendingPix(entry.id),
   };
 }
 
-export async function joinQueue(shop: Shop, customerId: number, serviceIds: number[]) {
+/** Pix gerado no fim do atendimento e ainda não pago: o cliente vê o QR na página dele. */
+async function pendingPix(entryId: number) {
+  const c = await prisma.pixCharge.findFirst({
+    where: { queueEntryId: entryId, status: 'pending', expiresAt: { gt: new Date() } },
+    orderBy: { id: 'desc' },
+  });
+  return c ? { id: c.id, amountCents: c.amountCents, qrCode: c.qrCode, qrBase64: c.qrBase64, expiresAt: c.expiresAt } : null;
+}
+
+export async function joinQueue(
+  shop: Shop,
+  customerId: number,
+  serviceIds: number[],
+  products: { productId: number; qty: number }[] = [],
+) {
   if (!shop.queueOpen) throw new AppError(409, 'A fila está fechada no momento');
   if (await findActiveFor(shop, customerId)) throw new AppError(409, 'Você já está na fila');
-  const items = await loadServices(shop.id, serviceIds);
+  // Produtos escolhidos junto com o serviço são cobrados no fim do atendimento.
+  const items = [...(await loadServices(shop.id, serviceIds)), ...(await loadProducts(shop.id, products))];
   const entry = await prisma.queueEntry.create({
     data: {
       shopId: shop.id,
@@ -219,8 +291,14 @@ export async function panelQueue(shop: Shop) {
     include: entryInclude,
     orderBy: { joinedAt: 'desc' },
   });
+  const pending = await prisma.pixCharge.findMany({
+    where: { shopId: shop.id, status: 'pending', expiresAt: { gt: new Date() }, queueEntryId: { in: c.entries.map((e) => e.id) } },
+    select: { id: true, queueEntryId: true, amountCents: true },
+  });
   const map = (e: FullEntry) => ({
     id: e.id,
+    /** Pix automático gerado ao finalizar, esperando o cliente pagar */
+    pixPending: pending.find((p) => p.queueEntryId === e.id) ?? null,
     name: entryName(e),
     phone: entryPhone(e),
     status: e.status,
@@ -239,8 +317,36 @@ export async function panelQueue(shop: Shop) {
   const failedMessagesToday = await prisma.notification.count({
     where: { shopId: shop.id, status: 'failed', createdAt: { gte: new Date(Date.now() - 24 * 60 * 60_000) } },
   });
+  // Situação de cada barbeiro agora: livre, chamando alguém ou em atendimento.
+  const staff = await prisma.staff.findMany({
+    where: { shopId: shop.id, active: true, attends: true },
+    orderBy: [{ role: 'asc' }, { name: 'asc' }],
+    select: { id: true, name: true },
+  });
+  const team = staff.map((s) => {
+    const current = c.entries.find((e) => e.staffId === s.id && e.status !== 'waiting');
+    return {
+      id: s.id,
+      name: s.name,
+      state: current ? (current.status === 'called' ? 'calling' : 'in_service') : 'free',
+      customer: current ? entryName(current) : null,
+    };
+  });
+
   return {
-    shop: { name: shop.name, slug: shop.slug, queueOpen: shop.queueOpen, primaryColor: shop.primaryColor },
+    shop: {
+      name: shop.name,
+      slug: shop.slug,
+      queueOpen: shop.queueOpen,
+      ...pauseInfo(shop),
+      primaryColor: shop.primaryColor,
+      logoUrl: shop.logoUrl,
+      acceptedPayments: acceptedPayments(shop),
+      /** Mercado Pago conectado: aparece "Pix automático (QR Code)" ao finalizar */
+      pixAuto: !!shop.mpAccessToken,
+      schedule: scheduleStatus(shop),
+    },
+    team,
     failedMessagesToday,
     active: c.entries.map(map),
     finished: finished.map(map),
@@ -301,43 +407,94 @@ export interface FinishInput {
   payments: { method: PaymentMethod; amountCents: number }[];
 }
 
-export async function finishService(shop: Shop, staff: Staff, id: number, input: FinishInput) {
+export type FinishPayment = { method: PaymentMethod; amountCents: number; externalId?: string | null };
+
+export async function getFinishable(shop: Shop, id: number) {
   const entry = await getEntry(shop, id);
   if (entry.status !== 'in_service' && entry.status !== 'called') {
     throw new AppError(409, 'Este atendimento não está em andamento');
   }
+  return entry;
+}
+
+/** Confere desconto, formas aceitas e se os pagamentos fecham o total. */
+export function checkFinish(shop: Shop, entry: FullEntry, input: FinishInput) {
   const subtotal = entryTotal(entry);
   const discount = Math.min(Math.max(0, input.discountCents), subtotal);
   const total = subtotal - discount;
   const paid = input.payments.reduce((s, p) => s + p.amountCents, 0);
   if (input.payments.some((p) => p.amountCents <= 0)) throw new AppError(400, 'Valor de pagamento inválido');
+  assertAccepted(shop, input.payments.map((p) => p.method));
   if (paid !== total) {
     throw new AppError(400, `Pagamentos (${brl(paid)}) não batem com o total (${brl(total)})`);
   }
+  return { subtotal, discount, total };
+}
 
+/** Produtos do atendimento ainda em estoque (antes de gerar um Pix que depois não poderia fechar). */
+export async function assertEntryStock(shop: Shop, entry: FullEntry) {
+  for (const i of entry.items.filter((x) => x.type === 'product')) {
+    const p = await prisma.product.findFirst({ where: { id: i.refId, shopId: shop.id }, select: { stockQty: true } });
+    if (!p || p.stockQty < i.qty) throw new AppError(409, `Estoque insuficiente de ${i.nameSnapshot}`);
+  }
+}
+
+export async function finishService(shop: Shop, staff: Staff, id: number, input: FinishInput) {
+  const entry = await getFinishable(shop, id);
+  const { subtotal, discount, total } = checkFinish(shop, entry, input);
+  await completeFinish(shop, staff.id, entry, { subtotal, discount, total }, input.payments);
+}
+
+/**
+ * Fecha o atendimento: venda, pagamentos (no caixa aberto ou no próximo), baixa de estoque e recibo.
+ * `strictStock: false` é para o Pix já pago: o dinheiro entrou, então a venda fecha mesmo sem estoque.
+ */
+export async function completeFinish(
+  shop: Shop,
+  staffId: number,
+  entry: FullEntry,
+  amounts: { subtotal: number; discount: number; total: number },
+  payments: FinishPayment[],
+  opts: { strictStock?: boolean } = {},
+) {
+  const strictStock = opts.strictStock ?? true;
+  const id = entry.id;
   const now = new Date();
   await prisma.$transaction(async (tx) => {
+    // Com o caixa aberto, o recebimento entra nele; fechado, entra no próximo que abrir.
+    const cash = await tx.cashSession.findFirst({ where: { shopId: shop.id, closedAt: null }, select: { id: true } });
     const sale = await tx.sale.create({
       data: {
         shopId: shop.id,
         queueEntryId: id,
-        subtotalCents: subtotal,
-        discountCents: discount,
-        totalCents: total,
-        createdById: staff.id,
+        subtotalCents: amounts.subtotal,
+        discountCents: amounts.discount,
+        totalCents: amounts.total,
+        createdById: staffId,
       },
     });
-    if (input.payments.length) {
+    if (payments.length) {
       await tx.payment.createMany({
-        data: input.payments.map((p) => ({
+        data: payments.map((p) => ({
           shopId: shop.id,
           queueEntryId: id,
           saleId: sale.id,
+          cashSessionId: cash?.id ?? null,
           method: p.method,
           amountCents: p.amountCents,
+          externalId: p.externalId ?? null,
           paidAt: now,
         })),
       });
+    }
+    // Produtos pedidos junto com o serviço: baixa o estoque na cobrança.
+    for (const i of entry.items.filter((x) => x.type === 'product')) {
+      const { count } = await tx.product.updateMany({
+        where: { id: i.refId, shopId: shop.id, stockQty: { gte: i.qty } },
+        data: { stockQty: { decrement: i.qty } },
+      });
+      if (!count && strictStock) throw new AppError(409, `Estoque insuficiente de ${i.nameSnapshot}`);
+      if (!count) await tx.product.updateMany({ where: { id: i.refId, shopId: shop.id }, data: { stockQty: 0 } });
     }
     await tx.queueEntry.update({
       where: { id },
@@ -345,7 +502,7 @@ export async function finishService(shop: Shop, staff: Staff, id: number, input:
         status: 'done',
         finishedAt: now,
         startedAt: entry.startedAt ?? entry.calledAt ?? now,
-        staffId: entry.staffId ?? staff.id,
+        staffId: entry.staffId ?? staffId,
       },
     });
   });
@@ -354,7 +511,7 @@ export async function finishService(shop: Shop, staff: Staff, id: number, input:
     shop,
     'receipt',
     entryPhone(entry),
-    { nome: entryName(entry).split(' ')[0], total: brl(total) },
+    { nome: entryName(entry).split(' ')[0], total: brl(amounts.total) },
     id,
   );
   await afterChange(shop);
@@ -389,9 +546,59 @@ export async function addManual(
   return { id: entry.id };
 }
 
-export async function setQueueOpen(shop: Shop, open: boolean) {
-  await prisma.shop.update({ where: { id: shop.id }, data: { queueOpen: open } });
+/**
+ * Abre ou fecha a fila à mão. Com `pause`, fechar vira uma pausa (ex.: almoço): o cliente
+ * fica sabendo que é temporário e vê o motivo, se a equipe informou.
+ */
+export async function setQueueOpen(shop: Shop, open: boolean, opts: { pause?: boolean; reason?: string | null } = {}) {
+  const paused = !open && !!opts.pause;
+  const reason = paused ? opts.reason?.trim() || null : null;
+  const wasPaused = !shop.queueOpen && shop.pausedAt != null;
+  // Abrir, fechar, pausar ou trocar o motivo começa um novo período para a resposta automática.
+  const changed = open !== shop.queueOpen || paused !== wasPaused || (paused && reason !== shop.pauseReason);
+  await prisma.shop.update({
+    where: { id: shop.id },
+    data: {
+      queueOpen: open,
+      pausedAt: paused ? (wasPaused ? shop.pausedAt : new Date()) : null,
+      pauseReason: reason,
+      ...(changed ? { queueOpenChangedAt: new Date() } : {}),
+    },
+  });
   await afterChange(shop);
+  emitToShop(shop.slug, 'shop:updated', {});
+}
+
+/**
+ * Abre e fecha a fila pelo horário cadastrado. Só age quando chega um horário de
+ * abrir ou fechar (o estado desejado muda); assim, quem mexe na chave à mão
+ * manda até o próximo horário. Quem já está na fila continua sendo atendido.
+ */
+export async function applySchedule(shop: Shop, now = new Date()) {
+  if (!shop.autoSchedule) return false;
+  const st = scheduleStatus(shop, now);
+  if (!st || st.withinHours === shop.autoAppliedOpen) return false;
+  const change = shop.queueOpen !== st.withinHours;
+  // Horário de abrir ou fechar encerra qualquer pausa (pausada no fim do dia vira "fechada").
+  const endsPause = shop.pausedAt != null;
+  await prisma.shop.update({
+    where: { id: shop.id },
+    data: {
+      autoAppliedOpen: st.withinHours,
+      ...(change ? { queueOpen: st.withinHours } : {}),
+      ...(change || endsPause ? { queueOpenChangedAt: new Date(), pausedAt: null, pauseReason: null } : {}),
+    },
+  });
+  if (change || endsPause) {
+    await afterChange(shop);
+    emitToShop(shop.slug, 'shop:updated', {});
+  }
+  return change;
+}
+
+export async function applySchedules(now = new Date()) {
+  const shops = await prisma.shop.findMany({ where: { autoSchedule: true, status: 'active' } });
+  for (const shop of shops) await applySchedule(shop, now);
 }
 
 /** Encerra entradas abertas de dias anteriores (virada do dia). */

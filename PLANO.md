@@ -1,4 +1,4 @@
-# AgendaAi: plano de implementação
+# Filux: plano de implementação
 
 SaaS de fila virtual para barbearias. O cliente entra na fila pelo link ou QR Code da barbearia, acompanha a posição em tempo real e recebe avisos no WhatsApp. O dono e os barbeiros operam a fila e o caixa num painel. O super admin (você) gerencia as barbearias.
 
@@ -37,7 +37,7 @@ SaaS de fila virtual para barbearias. O cliente entra na fila pelo link ou QR Co
 | Pix automático | Fora do MVP |
 | Stack | Node.js + TypeScript + Fastify + Prisma + MySQL 8 + Socket.IO; React + Vite (PWA) |
 | Acesso do cliente | Link por barbearia (`/b/:slug`) + QR Code para imprimir |
-| Visual | Tema padrão AgendaAi; cada barbearia define logo e cor principal |
+| Visual | Tema padrão Filux; cada barbearia define logo e cor principal |
 | Deploy | VPS com Docker Compose |
 | Repositório | Repo próprio em `AgendaAi` + repositório no GitHub |
 

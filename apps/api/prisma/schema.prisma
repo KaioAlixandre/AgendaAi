@@ -44,9 +44,28 @@ enum PaymentMethod {
   pix_auto
 }
 
+/// Pedido de produtos feito pelo cliente no app: retira e paga na barbearia.
+enum ProductOrderStatus {
+  pending
+  done
+  cancelled
+}
+
 enum PaymentStatus {
   paid
   refunded
+}
+
+/// Sangria (retirada de dinheiro da gaveta) ou suprimento (colocar dinheiro).
+enum CashMovementType {
+  withdrawal
+  deposit
+}
+
+/// Regra do aviso "sua vez está chegando".
+enum NotifyMode {
+  positions
+  minutes
 }
 
 enum NotificationType {
@@ -56,6 +75,12 @@ enum NotificationType {
   no_show
   receipt
   otp
+  /// Resposta automática a quem manda mensagem no WhatsApp com a fila aberta (link)
+  welcome_open
+  /// Resposta automática com a fila fechada (horários)
+  welcome_closed
+  /// Resposta automática com a fila pausada (motivo)
+  welcome_paused
 }
 
 enum NotificationStatus {
@@ -65,30 +90,80 @@ enum NotificationStatus {
 }
 
 model Shop {
-  id              Int        @id @default(autoincrement())
-  name            String
-  slug            String     @unique
-  logoUrl         String?
-  primaryColor    String     @default("#111827")
-  timezone        String     @default("America/Sao_Paulo")
-  queueOpen       Boolean    @default(false)
-  notifyPositions Int        @default(2)
-  notifyMinutes   Int        @default(20)
-  sendapiUrl      String?
-  sendapiToken    String?    @db.Text
-  sendapiInstance String?
-  status          ShopStatus @default(active)
-  createdAt       DateTime   @default(now())
+  id                   Int        @id @default(autoincrement())
+  name                 String
+  slug                 String     @unique
+  logoUrl              String?
+  /// Imagem larga no topo da página do cliente
+  bannerUrl            String?
+  primaryColor         String     @default("#111827")
+  timezone             String     @default("America/Sao_Paulo")
+  queueOpen            Boolean    @default(false)
+  /// Quando a fila abriu, pausou ou fechou pela última vez (a resposta automática vale uma vez por período)
+  queueOpenChangedAt   DateTime?
+  /// Fila pausada pela equipe (ex.: almoço). Some quando a fila abre ou o horário automático fecha.
+  pausedAt             DateTime?
+  /// Motivo da pausa, mostrado ao cliente (opcional)
+  pauseReason          String?    @db.VarChar(120)
+  notifyPositions      Int        @default(2)
+  notifyMinutes        Int        @default(20)
+  /// Qual das duas regras acima vale para o aviso "sua vez está chegando".
+  notifyMode           NotifyMode @default(minutes)
+  sendapiUrl           String?
+  sendapiToken         String?    @db.Text
+  sendapiInstance      String?
+  /// Segredo HMAC do webhook da instância (criptografado)
+  sendapiWebhookSecret String?    @db.Text
+  /// Último estado conhecido da conexão (atualizado pelo webhook): CONNECTED, DISCONNECTED...
+  whatsappStatus       String?
+  whatsappPhone        String?
+  /// Endereço (CEP só dígitos, UF com 2 letras) e ponto no mapa
+  addressZip           String?    @db.VarChar(8)
+  addressStreet        String?
+  addressNumber        String?    @db.VarChar(20)
+  addressComplement    String?
+  addressDistrict      String?
+  addressCity          String?
+  addressState         String?    @db.VarChar(2)
+  addressReference     String?
+  latitude             Float?
+  longitude            Float?
+  /// Horário por dia da semana, domingo primeiro: [{ open, start: "09:00", end: "19:00" }] x 7
+  openingHours         Json?
+  /// Abre e fecha a fila sozinha nos horários cadastrados
+  autoSchedule         Boolean    @default(true)
+  /// Último estado que o automático aplicou; a chave manual vale até o próximo horário de abrir ou fechar
+  autoAppliedOpen      Boolean?
+  /// Formas de pagamento aceitas (PaymentMethod). Nulo = todas as manuais.
+  acceptedPayments     Json?
+  /// Mercado Pago da barbearia, conectado por OAuth na aplicação do Filux (tokens criptografados)
+  mpAccessToken        String?    @db.Text
+  mpRefreshToken       String?    @db.Text
+  mpTokenExpiresAt     DateTime?
+  mpUserId             String?
+  mpNickname           String?
+  mpConnectedAt        DateTime?
+  /// Login OAuth em andamento: identificador do pedido e verificador PKCE (criptografado)
+  mpOauthNonce         String?    @db.VarChar(64)
+  mpOauthVerifier      String?    @db.Text
+  status               ShopStatus @default(active)
+  createdAt            DateTime   @default(now())
 
-  staff         Staff[]
-  services      Service[]
-  products      Product[]
-  entries       QueueEntry[]
-  cashSessions  CashSession[]
-  payments      Payment[]
-  sales         Sale[]
-  notifications Notification[]
-  templates     MessageTemplate[]
+  staff           Staff[]
+  services        Service[]
+  products        Product[]
+  entries         QueueEntry[]
+  cashSessions    CashSession[]
+  payments        Payment[]
+  sales           Sale[]
+  notifications   Notification[]
+  templates       MessageTemplate[]
+  cashMovements   CashMovement[]
+  autoReplies     AutoReply[]
+  pixCharges      PixCharge[]
+  inboundMessages InboundMessage[]
+  pageVisits      PageVisit[]
+  productOrders   ProductOrder[]
 }
 
 model Customer {
@@ -100,6 +175,7 @@ model Customer {
 
   entries        QueueEntry[]
   passwordResets PasswordReset[]
+  productOrders  ProductOrder[]
 }
 
 model Staff {
@@ -131,6 +207,7 @@ model Service {
   name        String
   priceCents  Int
   durationMin Int
+  imageUrl    String?
   active      Boolean @default(true)
   sort        Int     @default(0)
 
@@ -143,6 +220,7 @@ model Product {
   name       String
   priceCents Int
   stockQty   Int     @default(0)
+  imageUrl   String?
   active     Boolean @default(true)
 
   shop Shop @relation(fields: [shopId], references: [id])
@@ -164,12 +242,13 @@ model QueueEntry {
   finishedAt DateTime?
   notifiedAt DateTime?
 
-  shop          Shop              @relation(fields: [shopId], references: [id])
-  customer      Customer?         @relation(fields: [customerId], references: [id])
-  staff         Staff?            @relation(fields: [staffId], references: [id])
+  shop          Shop             @relation(fields: [shopId], references: [id])
+  customer      Customer?        @relation(fields: [customerId], references: [id])
+  staff         Staff?           @relation(fields: [staffId], references: [id])
   items         QueueEntryItem[]
   payments      Payment[]
   sales         Sale[]
+  pixCharges    PixCharge[]
   notifications Notification[]
 
   @@index([shopId, queueDate, status])
@@ -200,8 +279,88 @@ model CashSession {
   expectedCents Int?
   notes         String?   @db.Text
 
-  shop     Shop      @relation(fields: [shopId], references: [id])
-  payments Payment[]
+  shop      Shop           @relation(fields: [shopId], references: [id])
+  payments  Payment[]
+  movements CashMovement[]
+
+  @@index([shopId, closedAt])
+}
+
+model CashMovement {
+  id            Int              @id @default(autoincrement())
+  shopId        Int
+  cashSessionId Int
+  type          CashMovementType
+  amountCents   Int
+  reason        String
+  createdById   Int
+  createdAt     DateTime         @default(now())
+
+  shop        Shop        @relation(fields: [shopId], references: [id])
+  cashSession CashSession @relation(fields: [cashSessionId], references: [id])
+}
+
+enum PixChargeStatus {
+  pending
+  paid
+  cancelled
+  expired
+}
+
+/// Cobrança Pix (Mercado Pago) gerada ao finalizar um atendimento. O atendimento só fecha quando ela é paga.
+model PixCharge {
+  id            Int             @id @default(autoincrement())
+  shopId        Int
+  queueEntryId  Int
+  /// Quem finalizou: fica como responsável pela venda
+  staffId       Int
+  amountCents   Int
+  discountCents Int             @default(0)
+  /// Outras formas usadas junto (pagamento dividido): [{ method, amountCents }]
+  otherPayments Json?
+  mpPaymentId   String?         @unique
+  qrCode        String          @db.Text
+  qrBase64      String?         @db.MediumText
+  ticketUrl     String?         @db.Text
+  status        PixChargeStatus @default(pending)
+  expiresAt     DateTime
+  createdAt     DateTime        @default(now())
+  paidAt        DateTime?
+
+  shop  Shop       @relation(fields: [shopId], references: [id])
+  entry QueueEntry @relation(fields: [queueEntryId], references: [id])
+
+  @@index([queueEntryId, status])
+}
+
+model ProductOrder {
+  id         Int                @id @default(autoincrement())
+  shopId     Int
+  customerId Int
+  status     ProductOrderStatus @default(pending)
+  totalCents Int
+  /// Venda do caixa que cobrou o pedido
+  saleId     Int?               @unique
+  createdAt  DateTime           @default(now())
+  closedAt   DateTime?
+
+  shop     Shop               @relation(fields: [shopId], references: [id])
+  customer Customer           @relation(fields: [customerId], references: [id])
+  sale     Sale?              @relation(fields: [saleId], references: [id])
+  items    ProductOrderItem[]
+
+  @@index([shopId, status])
+}
+
+model ProductOrderItem {
+  id           Int    @id @default(autoincrement())
+  orderId      Int
+  productId    Int
+  nameSnapshot String
+  priceCents   Int
+  qty          Int
+
+  order ProductOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
 }
 
 model Payment {
@@ -225,32 +384,48 @@ model Payment {
 }
 
 model Sale {
-  id            Int      @id @default(autoincrement())
+  id            Int       @id @default(autoincrement())
   shopId        Int
   queueEntryId  Int?
   subtotalCents Int
-  discountCents Int      @default(0)
+  discountCents Int       @default(0)
   totalCents    Int
   createdById   Int
-  createdAt     DateTime @default(now())
+  createdAt     DateTime  @default(now())
+  /// Estornada: os pagamentos ficam como refunded e não contam no caixa.
+  refundedAt    DateTime?
 
-  shop     Shop        @relation(fields: [shopId], references: [id])
-  entry    QueueEntry? @relation(fields: [queueEntryId], references: [id])
+  shop     Shop          @relation(fields: [shopId], references: [id])
+  entry    QueueEntry?   @relation(fields: [queueEntryId], references: [id])
   payments Payment[]
+  items    SaleItem[]
+  order    ProductOrder?
+}
+
+/// Itens de venda avulsa (produtos vendidos sem atendimento).
+model SaleItem {
+  id           Int    @id @default(autoincrement())
+  saleId       Int
+  productId    Int?
+  nameSnapshot String
+  priceCents   Int
+  qty          Int
+
+  sale Sale @relation(fields: [saleId], references: [id], onDelete: Cascade)
 }
 
 model Notification {
-  id           Int                @id @default(autoincrement())
-  shopId       Int
-  queueEntryId Int?
-  type         NotificationType
-  phone        String
-  body         String             @db.Text
-  status       NotificationStatus @default(pending)
-  attempts     Int                @default(0)
-  lastError    String?            @db.Text
-  createdAt    DateTime           @default(now())
-  sentAt       DateTime?
+  id                Int                @id @default(autoincrement())
+  shopId            Int
+  queueEntryId      Int?
+  type              NotificationType
+  phone             String
+  body              String             @db.Text
+  status            NotificationStatus @default(pending)
+  attempts          Int                @default(0)
+  lastError         String?            @db.Text
+  createdAt         DateTime           @default(now())
+  sentAt            DateTime?
   /// Próxima tentativa (backoff); null = assim que possível.
   nextAttemptAt     DateTime?
   /// id da mensagem na send-api, para consultar se foi entregue.
@@ -262,6 +437,44 @@ model Notification {
   entry QueueEntry? @relation(fields: [queueEntryId], references: [id])
 
   @@index([status, createdAt])
+}
+
+/// Última resposta automática do WhatsApp por contato: com a fila aberta ou fechada, e quando.
+model AutoReply {
+  id            Int      @id @default(autoincrement())
+  shopId        Int
+  phone         String
+  lastOpen      Boolean
+  lastRepliedAt DateTime
+
+  shop Shop @relation(fields: [shopId], references: [id])
+
+  @@unique([shopId, phone])
+}
+
+/// Mensagem recebida no WhatsApp da barbearia (para o relatório de engajamento).
+model InboundMessage {
+  id        Int      @id @default(autoincrement())
+  shopId    Int
+  phone     String
+  createdAt DateTime @default(now())
+
+  shop Shop @relation(fields: [shopId], references: [id])
+
+  @@index([shopId, createdAt])
+}
+
+/// Acesso à página da barbearia; visitorId é um id aleatório guardado no navegador do cliente.
+model PageVisit {
+  id        Int      @id @default(autoincrement())
+  shopId    Int
+  visitorId String   @db.VarChar(40)
+  createdAt DateTime @default(now())
+
+  shop Shop @relation(fields: [shopId], references: [id])
+
+  @@index([shopId, createdAt])
+  @@index([shopId, visitorId, createdAt])
 }
 
 model MessageTemplate {

@@ -70,8 +70,8 @@ describe('SendApiProvider', () => {
 describe('maskCodes', () => {
   it('esconde o código de 6 dígitos mas mantém o resto', async () => {
     const { maskCodes } = await import('../src/messages/templates');
-    expect(maskCodes('Seu código AgendaAi: 771584. Ele vale por 10 minutos.')).toBe(
-      'Seu código AgendaAi: ••••••. Ele vale por 10 minutos.',
+    expect(maskCodes('Seu código Filux: 771584. Ele vale por 10 minutos.')).toBe(
+      'Seu código Filux: ••••••. Ele vale por 10 minutos.',
     );
   });
 });

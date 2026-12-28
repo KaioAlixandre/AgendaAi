@@ -1,9 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import bcrypt from 'bcryptjs';
+import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
 import { normalizePhone } from '../lib/phone.js';
 import { AppError } from '../lib/errors.js';
+import { nextFreeSlug, slugify } from '../lib/slug.js';
 import { randomInt } from 'node:crypto';
 import { enqueueMessage } from '../messages/service.js';
 
@@ -63,6 +65,48 @@ export async function authRoutes(app: FastifyInstance) {
       { expiresIn: '12h' },
     );
     return { token, staff: { id: staff.id, name: staff.name, role: staff.role }, shop: { slug: shop.slug } };
+  });
+
+  // Cadastro da barbearia pelo site: cria a loja e o dono, que já sai logado no painel.
+  app.post('/auth/shop/register', async (req) => {
+    const body = z
+      .object({
+        shopName: z.string().trim().min(2, 'Informe o nome da barbearia').max(80, 'Use um nome de até 80 letras'),
+        ownerName: z.string().trim().min(2, 'Informe seu nome').max(80, 'Use um nome de até 80 letras'),
+        phone: phoneSchema,
+        password: z.string().min(6, 'A senha precisa ter pelo menos 6 caracteres').max(100),
+      })
+      .parse(req.body);
+    const base = slugify(body.shopName);
+    if (!base) throw new AppError(400, 'O nome da barbearia precisa ter letras ou números');
+    const passwordHash = await bcrypt.hash(body.password, 10);
+
+    // Se outra barbearia pegar o mesmo código no meio do caminho, tenta o próximo.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const taken = await prisma.shop.findMany({ where: { slug: { startsWith: base } }, select: { slug: true } });
+      const slug = nextFreeSlug(base, taken.map((s) => s.slug));
+      try {
+        const shop = await prisma.shop.create({
+          data: {
+            name: body.shopName,
+            slug,
+            primaryColor: '#b45309',
+            staff: { create: { name: body.ownerName, phone: body.phone, passwordHash, role: 'owner' } },
+          },
+          include: { staff: true },
+        });
+        const owner = shop.staff[0];
+        const token = app.jwt.sign(
+          { typ: 'staff', sub: owner.id, shopId: shop.id, role: owner.role },
+          { expiresIn: '12h' },
+        );
+        return { token, staff: { id: owner.id, name: owner.name, role: owner.role }, shop: { slug: shop.slug } };
+      } catch (err) {
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') continue;
+        throw err;
+      }
+    }
+    throw new AppError(409, 'Não foi possível gerar o código da barbearia. Tente de novo.');
   });
 
   // Recuperação de senha: código de 6 dígitos enviado pelo WhatsApp da barbearia

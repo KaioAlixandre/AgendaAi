@@ -2,11 +2,13 @@ export type TokenKind = 'customer' | 'staff';
 const KEY: Record<TokenKind, string> = { customer: 'agendaai.customer', staff: 'agendaai.staff' };
 
 export function getToken(kind: TokenKind) {
-  return localStorage.getItem(KEY[kind]);
+  return sessionStorage.getItem(KEY[kind]) ?? localStorage.getItem(KEY[kind]);
 }
-export function setToken(kind: TokenKind, token: string | null) {
-  if (token) localStorage.setItem(KEY[kind], token);
-  else localStorage.removeItem(KEY[kind]);
+/** remember = false guarda o login só até fechar o navegador. */
+export function setToken(kind: TokenKind, token: string | null, remember = true) {
+  sessionStorage.removeItem(KEY[kind]);
+  localStorage.removeItem(KEY[kind]);
+  if (token) (remember ? localStorage : sessionStorage).setItem(KEY[kind], token);
 }
 
 export class ApiError extends Error {

@@ -74,12 +74,15 @@ export function estimateNewcomer(entries: LogicEntry[], barbers: number, now: Da
   return est[est.length - 1].waitMin;
 }
 
-/** Deve disparar o aviso "volte para a barbearia"? Vale o que vier primeiro. */
+/**
+ * Deve disparar o aviso "volte para a barbearia"? A barbearia escolhe uma regra:
+ * pela posição na fila ou pelo tempo estimado que falta.
+ */
 export function shouldNotifyAlmost(
   est: Estimate,
-  cfg: { notifyPositions: number; notifyMinutes: number },
+  cfg: { notifyMode: 'positions' | 'minutes'; notifyPositions: number; notifyMinutes: number },
 ): boolean {
-  return est.position <= cfg.notifyPositions || est.waitMin <= cfg.notifyMinutes;
+  return cfg.notifyMode === 'positions' ? est.position <= cfg.notifyPositions : est.waitMin <= cfg.notifyMinutes;
 }
 
 /** Nome curto para telas públicas: "Kaio A." */
@@ -87,4 +90,25 @@ export function publicName(fullName: string): string {
   const parts = fullName.trim().split(/\s+/);
   if (parts.length === 1) return parts[0];
   return `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.`;
+}
+
+/**
+ * Resposta automática do WhatsApp: no máximo uma por período de fila aberta e uma por
+ * período de fila fechada. Responde se o contato nunca foi respondido, se a última resposta
+ * foi com a fila no outro estado, ou se ela foi antes da fila abrir/fechar pela última vez.
+ */
+export function shouldAutoReply(
+  last: { lastOpen: boolean; lastRepliedAt: Date } | null,
+  queueOpen: boolean,
+  queueOpenChangedAt: Date | null,
+): boolean {
+  if (!last) return true;
+  if (last.lastOpen !== queueOpen) return true;
+  return queueOpenChangedAt != null && last.lastRepliedAt < queueOpenChangedAt;
+}
+
+/** Fila fechada à mão como pausa (ex.: almoço), e o motivo para o cliente. */
+export function pauseInfo(shop: { queueOpen: boolean; pausedAt: Date | null; pauseReason: string | null }) {
+  const paused = !shop.queueOpen && shop.pausedAt != null;
+  return { paused, pauseReason: paused ? shop.pauseReason : null };
 }
