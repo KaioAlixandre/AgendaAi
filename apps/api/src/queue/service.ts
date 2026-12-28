@@ -2,9 +2,10 @@ import type { PaymentMethod, Prisma, Shop, Staff } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import { todayIn } from '../lib/date.js';
 import { AppError } from '../lib/errors.js';
+import { normalizePhone } from '../lib/phone.js';
 import { acceptedPayments, assertAccepted, publicOperation, scheduleStatus } from '../lib/operation.js';
 import { emitToShop, watchedShops } from '../lib/realtime.js';
-import { enqueueMessage } from '../messages/service.js';
+import { enqueueMessage, enqueuePixKey } from '../messages/service.js';
 import { estimateNewcomer, estimateQueue, publicName, shouldNotifyAlmost, pauseInfo, type Estimate } from './logic.js';
 
 const ACTIVE = ['waiting', 'called', 'in_service'] as const;
@@ -437,6 +438,22 @@ export async function assertEntryStock(shop: Shop, entry: FullEntry) {
     const p = await prisma.product.findFirst({ where: { id: i.refId, shopId: shop.id }, select: { stockQty: true } });
     if (!p || p.stockQty < i.qty) throw new AppError(409, `Estoque insuficiente de ${i.nameSnapshot}`);
   }
+}
+
+/** Manda a chave Pix da barbearia no WhatsApp do cliente, com o valor a pagar. */
+export async function sendPixKey(shop: Shop, id: number, input: { amountCents: number; phone?: string }) {
+  const entry = await getFinishable(shop, id);
+  if (!shop.pixKey) throw new AppError(409, 'Cadastre a chave Pix em Configurações > Dados da conta');
+  if (input.amountCents > entryTotal(entry)) throw new AppError(400, 'O valor do Pix passa do total do atendimento');
+  // O número do cadastro vale mais que o digitado: evita mandar para outra pessoa por engano.
+  const phone = entryPhone(entry) ?? normalizePhone(input.phone ?? '');
+  if (!phone) throw new AppError(400, 'Informe o WhatsApp do cliente');
+  // Sem isso o barbeiro veria "enviada" e a falha só apareceria depois, em Mensagens enviadas.
+  if (process.env.MESSAGE_PROVIDER !== 'console' && (!shop.sendapiInstance || !shop.sendapiToken || shop.whatsappStatus === 'DISCONNECTED')) {
+    throw new AppError(409, 'O WhatsApp da barbearia não está conectado. Mostre ou copie a chave para o cliente.');
+  }
+  await enqueuePixKey(shop, phone, { nome: entryName(entry).split(' ')[0], valor: brl(input.amountCents) }, entry.id);
+  return { ok: true, phone };
 }
 
 export async function finishService(shop: Shop, staff: Staff, id: number, input: FinishInput) {

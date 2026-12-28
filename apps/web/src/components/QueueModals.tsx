@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Copy, QrCode } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { CheckCircle2, Copy, QrCode, Send } from 'lucide-react';
 import { api, brl } from '../lib/api';
 import type { PixCharge, Service } from '../lib/types';
 import ServicePicker from './ServicePicker';
-import { usePanelMe } from './PanelShell';
+import { usePanelMe, type PixKey } from './PanelShell';
 import { Modal } from './PanelUi';
 
 export interface FinishEntry {
   id: number;
   name: string;
+  phone: string | null;
   totalCents: number;
   items: { name: string; priceCents: number; qty: number }[];
   pixPending?: { id: number; amountCents: number } | null;
@@ -25,9 +27,72 @@ const METHODS = [
 const toCents = (v: string) => Math.round(parseFloat(v.replace(',', '.') || '0') * 100);
 const fromCents = (c: number) => (c / 100).toFixed(2).replace('.', ',');
 
+const KEY_LABEL: Record<PixKey['type'], string> = { cpf: 'CPF', cnpj: 'CNPJ', phone: 'Celular', email: 'E-mail', random: 'Chave aleatória' };
+const showPhone = (p: string) => p.replace(/^\+?55(\d{2})(\d{4,5})(\d{4})$/, '($1) $2-$3');
+
+/** Chave Pix da barbearia ao finalizar: o barbeiro mostra, copia ou envia no WhatsApp do cliente. */
+function PixKeyBox({ entry, pixKey, amountCents }: { entry: FinishEntry; pixKey: PixKey; amountCents: number }) {
+  const [phone, setPhone] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(pixKey.key);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setMsg({ ok: false, text: 'Não deu para copiar. Selecione a chave e copie manualmente.' });
+    }
+  }
+
+  async function send() {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await api<{ phone: string }>(`/panel/queue/${entry.id}/send-pix-key`, {
+        method: 'POST',
+        auth: 'staff',
+        body: { amountCents, phone },
+      });
+      setMsg({ ok: true, text: `Chave Pix a caminho de ${showPhone(r.phone)}, com o valor de ${brl(amountCents)}.` });
+    } catch (e) {
+      setMsg({ ok: false, text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="pix-key">
+      <span className="pix-key-label">Chave Pix da barbearia ({KEY_LABEL[pixKey.type]})</span>
+      <div className="pix-code">
+        <input readOnly value={pixKey.key} onFocus={(e) => e.target.select()} aria-label="Chave Pix da barbearia" />
+        <button type="button" className="btn sm" onClick={copy}>
+          <Copy size={15} /> {copied ? 'Copiada!' : 'Copiar'}
+        </button>
+      </div>
+      {pixKey.name && <span className="pix-key-name">Titular: {pixKey.name}</span>}
+      {!entry.phone && (
+        <label className="field">
+          <span>WhatsApp do cliente</span>
+          <input value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" placeholder="(11) 91234-5678" />
+        </label>
+      )}
+      <button type="button" className="btn ghost sm pix-key-send" disabled={busy || amountCents <= 0 || (!entry.phone && !phone.trim())} onClick={send}>
+        <Send size={15} />
+        {busy ? 'Enviando…' : msg?.ok ? 'Enviar de novo' : entry.phone ? `Enviar para ${showPhone(entry.phone)}` : 'Enviar chave no WhatsApp'}
+      </button>
+      {msg && <div className={msg.ok ? 'pix-key-ok' : 'error'} role="status">{msg.text}</div>}
+    </div>
+  );
+}
+
 export function FinishModal({ entry, onClose, onDone }: { entry: FinishEntry; onClose: () => void; onDone: () => void }) {
   // Só as formas de pagamento que a barbearia aceita (Configurações > Funcionamento).
-  const { acceptedPayments: accepted, pixAuto } = usePanelMe().shop;
+  const { shop, staff } = usePanelMe();
+  const { acceptedPayments: accepted, pixAuto, pixKey } = shop;
   // Pix automático primeiro quando o Mercado Pago está conectado: o QR só é gerado ao confirmar aqui.
   const methods = [...(pixAuto ? [PIX_AUTO] : []), ...METHODS.filter((m) => (accepted as string[]).includes(m.value))];
   const [pix, setPix] = useState<PixCharge | null>(null);
@@ -74,6 +139,8 @@ export function FinishModal({ entry, onClose, onDone }: { entry: FinishEntry; on
 
   if (pix) return <PixModal name={entry.name} initial={pix} onClose={onClose} onPaid={onDone} onBack={() => setPix(null)} />;
   const usesPix = rows.some((r) => r.method === PIX_AUTO.value);
+  const usesManualPix = rows.some((r) => r.method === 'pix_manual');
+  const manualPixCents = rows.filter((r) => r.method === 'pix_manual').reduce((s, r) => s + toCents(r.amount), 0);
 
   return (
     <div className="modal-bg" onClick={onClose}>
@@ -107,6 +174,13 @@ export function FinishModal({ entry, onClose, onDone }: { entry: FinishEntry; on
         {diff !== 0 && (
           <p style={{ color: 'var(--danger)' }}>
             {diff > 0 ? `Faltam ${brl(diff)}` : `Passou ${brl(-diff)} do total`}
+          </p>
+        )}
+        {/* Sem Mercado Pago, o cliente paga na chave e o barbeiro confere antes de confirmar. */}
+        {!pixAuto && usesManualPix && pixKey && <PixKeyBox entry={entry} pixKey={pixKey} amountCents={manualPixCents} />}
+        {!pixAuto && usesManualPix && !pixKey && staff.role === 'owner' && (
+          <p className="pix-hint">
+            <Link to="/painel/config?aba=conta">Cadastre a chave Pix</Link> para mostrar e enviar ao cliente por aqui.
           </p>
         )}
         {usesPix && (

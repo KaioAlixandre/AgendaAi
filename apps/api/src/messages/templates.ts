@@ -10,6 +10,8 @@ export const DEFAULT_TEMPLATES: Record<NotificationType, string> = {
     '{nome}, chamamos você na *{barbearia}* mas não te encontramos, então você saiu da fila. Se quiser, entre de novo: {link}',
   receipt: 'Obrigado, {nome}! Atendimento na *{barbearia}* finalizado.\nTotal: {total}\nVolte sempre! 💈',
   otp: 'Seu código Filux: {codigo}. Ele vale por 10 minutos.',
+  pix_key:
+    '{nome}, segue o Pix da *{barbearia}* 💈\nValor: *{valor}*{titular}\n\nA chave está na próxima mensagem, é só copiar e colar no app do banco 👇',
   welcome_open:
     'Olá, {nome}! 👋 Bem-vindo(a) à *{barbearia}*.\nA fila está aberta! Entre por aqui e acompanhe sua vez pelo celular:\n{link}',
   welcome_paused:
@@ -43,6 +45,7 @@ export const TEMPLATE_INFO: Record<NotificationType, { label: string; vars: stri
   no_show: { label: 'Saiu da fila (não compareceu)', vars: ['nome', 'barbearia', 'link'] },
   receipt: { label: 'Recibo / agradecimento', vars: ['nome', 'total', 'barbearia'] },
   otp: { label: 'Código de recuperação de senha', vars: ['codigo', 'barbearia'] },
+  pix_key: { label: 'Chave Pix (enviada ao finalizar)', vars: ['nome', 'valor', 'titular', 'barbearia'] },
   welcome_open: { label: 'Resposta automática (fila aberta)', vars: ['nome', 'barbearia', 'link'] },
   welcome_paused: { label: 'Resposta automática (fila pausada)', vars: ['nome', 'barbearia', 'motivo'] },
   welcome_closed: {

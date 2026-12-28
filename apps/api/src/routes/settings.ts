@@ -18,8 +18,9 @@ import { prisma } from '../lib/prisma.js';
 import { requireStaff } from '../lib/auth.js';
 import { normalizePhone } from '../lib/phone.js';
 import { AppError } from '../lib/errors.js';
+import { PIX_KEY_ERROR, PIX_KEY_TYPES, normalizePixKey, shopPixKey } from '../lib/pix-key.js';
 import { DEFAULT_TEMPLATES, TEMPLATE_INFO, maskCodes } from '../messages/templates.js';
-import { renderMessage, retryNotification, sendNow } from '../messages/service.js';
+import { publicBaseUrl, renderMessage, retryNotification, sendNow } from '../messages/service.js';
 import { applySchedule } from '../queue/service.js';
 
 const TYPES = Object.keys(DEFAULT_TEMPLATES) as NotificationType[];
@@ -41,6 +42,10 @@ export async function settingsRoutes(app: FastifyInstance) {
       autoSchedule: shop.autoSchedule,
       schedule: scheduleStatus(shop),
       acceptedPayments: acceptedPayments(shop),
+      /** Página do cliente, para o QR Code impresso */
+      publicUrl: `${publicBaseUrl().trim().replace(/\/+$/, '')}/b/${shop.slug}`,
+      pixKey: shopPixKey(shop),
+      mpConnected: !!shop.mpAccessToken,
       staffName: staff.name,
       notifyPositions: shop.notifyPositions,
       notifyMinutes: shop.notifyMinutes,
@@ -89,6 +94,28 @@ export async function settingsRoutes(app: FastifyInstance) {
     await prisma.shop.update({ where: { id: shop.id }, data: { name: body.name, logoUrl: body.logoUrl ?? null } });
     emitToShop(shop.slug, 'shop:updated', {});
     return { ok: true };
+  });
+
+  // Chave Pix da barbearia (chave vazia remove)
+  app.put('/panel/settings/pix-key', async (req) => {
+    const { shop } = await requireStaff(req, ['owner']);
+    const body = z
+      .object({
+        type: z.enum(PIX_KEY_TYPES),
+        key: z.string().trim().max(100),
+        name: z.string().trim().max(80, 'Titular: no máximo 80 letras').nullish(),
+      })
+      .parse(req.body);
+    const key = body.key ? normalizePixKey(body.type, body.key) : null;
+    if (body.key && !key) throw new AppError(400, PIX_KEY_ERROR[body.type]);
+    const fresh = await prisma.shop.update({
+      where: { id: shop.id },
+      data: key
+        ? { pixKey: key, pixKeyType: body.type, pixKeyName: body.name || null }
+        : { pixKey: null, pixKeyType: null, pixKeyName: null },
+    });
+    emitToShop(shop.slug, 'shop:updated', {});
+    return { pixKey: shopPixKey(fresh) };
   });
 
   app.put('/panel/settings/theme', async (req) => {
@@ -181,6 +208,7 @@ export async function settingsRoutes(app: FastifyInstance) {
             posicao: 2,
             tempo: 15,
             total: 'R$ 70,00',
+            valor: 'R$ 70,00',
             codigo: '123456',
             motivo: '\n*Motivo:* Almoço, voltamos às 13h',
           }),

@@ -5,6 +5,7 @@ import { prisma } from '../lib/prisma.js';
 import { requireStaff } from '../lib/auth.js';
 import { normalizePhone } from '../lib/phone.js';
 import { AppError } from '../lib/errors.js';
+import { shopPixKey } from '../lib/pix-key.js';
 import * as queue from '../queue/service.js';
 import { startPixFinish } from '../queue/pix.js';
 
@@ -27,6 +28,8 @@ export async function panelRoutes(app: FastifyInstance) {
         bannerUrl: shop.bannerUrl,
         acceptedPayments: acceptedPayments(shop),
         pixAuto: !!shop.mpAccessToken,
+        /** Chave Pix para cobrar na mão; com o Mercado Pago conectado o checkout usa o QR Code. */
+        pixKey: shop.mpAccessToken ? null : shopPixKey(shop),
       },
     };
   });
@@ -77,6 +80,16 @@ export async function panelRoutes(app: FastifyInstance) {
     }
     await queue.finishService(shop, staff, id, body);
     return { ok: true };
+  });
+
+  // Envia a chave Pix da barbearia para o WhatsApp do cliente (encaixe sem telefone: o barbeiro digita).
+  app.post('/panel/queue/:id/send-pix-key', async (req) => {
+    const { shop } = await requireStaff(req);
+    const { id } = idParams.parse(req.params);
+    const body = z
+      .object({ amountCents: z.number().int().positive('Informe o valor do Pix'), phone: z.string().optional() })
+      .parse(req.body);
+    return queue.sendPixKey(shop, id, body);
   });
 
   app.post('/panel/queue/:id/no-show', async (req) => {

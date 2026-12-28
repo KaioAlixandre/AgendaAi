@@ -23,6 +23,8 @@ export async function renderMessage(shop: Shop, type: NotificationType, vars: Re
     horarios: formatOpeningHours(shop),
     // Linha pronta do motivo da pausa; vazia quando não há motivo.
     motivo: shop.pauseReason ? `\n*Motivo:* ${shop.pauseReason}` : '',
+    // Linha pronta do titular da chave Pix; vazia quando não foi informado.
+    titular: shop.pixKeyName ? `\nTitular: ${shop.pixKeyName}` : '',
     proxima_abertura: scheduleStatus(shop)?.label ?? 'Sem horário de funcionamento cadastrado',
     ...('posicao' in vars ? { espera: waitText(type, Number(vars.posicao), Number(vars.tempo)) } : {}),
     ...vars,
@@ -44,6 +46,17 @@ export async function enqueueMessage(
   });
 }
 
+/** Chave Pix em duas mensagens: a explicação e só a chave, para o cliente copiar com um toque. */
+export async function enqueuePixKey(shop: Shop, phone: string, vars: { nome: string; valor: string }, queueEntryId: number) {
+  if (!shop.pixKey) return;
+  const base = { shopId: shop.id, queueEntryId, type: 'pix_key' as const, phone };
+  const body = await renderMessage(shop, 'pix_key', vars);
+  await prisma.$transaction([
+    prisma.notification.create({ data: { ...base, body } }),
+    prisma.notification.create({ data: { ...base, body: shop.pixKey } }),
+  ]);
+}
+
 /** Envia na hora, sem fila (usado no "Enviar teste" do painel). */
 export async function sendNow(shop: Shop, phone: string, text: string) {
   return providerFor(shop).send(shop, phone, text);
@@ -60,7 +73,7 @@ async function sendPending() {
       OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }],
     },
     include: { shop: true },
-    orderBy: { createdAt: 'asc' },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     take: 20,
   });
 

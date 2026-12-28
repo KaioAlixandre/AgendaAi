@@ -7,6 +7,7 @@ import {
   KeyRound,
   MessageCircle,
   MessageSquareText,
+  QrCode,
   RefreshCw,
   RotateCcw,
   Store,
@@ -17,7 +18,8 @@ import PanelShell, { usePanelRefresh } from '../components/PanelShell';
 import WhatsAppConnect from '../components/WhatsAppConnect';
 import { CardHead, Switch, useFeedback } from '../components/CfgUi';
 import { AddressCard, HoursCard, PaymentsCard, type Address, type Day } from '../components/OperationCards';
-import type { PayMethod } from '../components/PanelShell';
+import type { PayMethod, PixKey, PixKeyType } from '../components/PanelShell';
+import { ShopQrCard } from '../components/ShopQrCard';
 import { ImagePicker } from './ServicesPage';
 
 interface Settings {
@@ -27,6 +29,9 @@ interface Settings {
   autoSchedule: boolean;
   schedule: { withinHours: boolean; label: string } | null;
   acceptedPayments: PayMethod[];
+  publicUrl: string;
+  pixKey: PixKey | null;
+  mpConnected: boolean;
   staffName: string;
   notifyPositions: number;
   notifyMinutes: number;
@@ -120,6 +125,7 @@ function SettingsContent() {
             <div className="cfg-grid">
               <div className="cfg-col">
                 <StatusCard s={s} onChange={load} />
+                <ShopQrCard name={s.shop.name} slug={s.shop.slug} color={s.shop.primaryColor} link={s.publicUrl} />
                 <HoursCard hours={s.openingHours} onSaved={load} />
                 <PaymentsCard accepted={s.acceptedPayments} />
               </div>
@@ -131,7 +137,10 @@ function SettingsContent() {
           )}
           {tab === 'conta' && (
             <div className="cfg-grid">
-              <ShopCard s={s} onSaved={load} />
+              <div className="cfg-col">
+                <ShopCard s={s} onSaved={load} />
+                <PixKeyCard s={s} onSaved={load} />
+              </div>
               <PasswordCard name={s.staffName} />
             </div>
           )}
@@ -368,6 +377,103 @@ function ShopCard({ s, onSaved }: { s: Settings; onSaved: () => void }) {
           }
         >
           Salvar alterações
+        </button>
+      </div>
+    </section>
+  );
+}
+
+const PIX_TYPES: { id: PixKeyType; label: string; placeholder: string }[] = [
+  { id: 'phone', label: 'Celular', placeholder: '(11) 91234-5678' },
+  { id: 'cpf', label: 'CPF', placeholder: '000.000.000-00' },
+  { id: 'cnpj', label: 'CNPJ', placeholder: '00.000.000/0000-00' },
+  { id: 'email', label: 'E-mail', placeholder: 'contato@barbearia.com.br' },
+  { id: 'random', label: 'Aleatória', placeholder: 'Copie do app do banco' },
+];
+
+function PixKeyCard({ s, onSaved }: { s: Settings; onSaved: () => void }) {
+  const refresh = usePanelRefresh();
+  const saved = s.pixKey;
+  const [type, setType] = useState<PixKeyType>(saved?.type ?? 'phone');
+  const [key, setKey] = useState(saved?.key ?? '');
+  const [name, setName] = useState(saved?.name ?? '');
+  const fb = useFeedback();
+  const changed = key.trim() !== (saved?.key ?? '') || name.trim() !== (saved?.name ?? '') || (!!saved && type !== saved.type);
+
+  async function save(value: string) {
+    const r = await api<{ pixKey: PixKey | null }>('/panel/settings/pix-key', {
+      method: 'PUT',
+      auth: 'staff',
+      body: { type, key: value, name: name.trim() },
+    });
+    setKey(r.pixKey?.key ?? '');
+    setName(r.pixKey?.name ?? '');
+    await refresh();
+    onSaved();
+  }
+
+  return (
+    <section className="pn-card cfg-card">
+      <CardHead
+        icon={<QrCode size={22} />}
+        title="Chave Pix"
+        text={
+          s.mpConnected
+            ? 'O Mercado Pago está conectado: ao finalizar, o Filux usa o QR Code. Esta chave aparece se você desconectar.'
+            : 'Aparece para o barbeiro ao finalizar o atendimento e pode ser enviada no WhatsApp do cliente.'
+        }
+      />
+      <div className="pn-field">
+        <span>Tipo da chave</span>
+        <div className="chips">
+          {PIX_TYPES.map((t) => (
+            <button key={t.id} type="button" className={type === t.id ? 'on' : ''} aria-pressed={type === t.id} onClick={() => setType(t.id)}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <label className="pn-field">
+        <span>Chave</span>
+        <input
+          value={key}
+          onChange={(e) => setKey(e.target.value)}
+          maxLength={100}
+          inputMode={type === 'phone' ? 'tel' : type === 'cpf' ? 'numeric' : type === 'email' ? 'email' : 'text'}
+          placeholder={PIX_TYPES.find((t) => t.id === type)!.placeholder}
+        />
+      </label>
+      <label className="pn-field">
+        <span>Nome do titular (opcional, o cliente confere antes de pagar)</span>
+        <input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} />
+      </label>
+      {fb.view}
+      <div className="cfg-foot">
+        {saved && (
+          <button
+            className="pn-btn outline"
+            onClick={() => {
+              if (!confirm('Remover a chave Pix? Ela deixa de aparecer ao finalizar os atendimentos.')) return;
+              fb.run(async () => {
+                await save('');
+                return 'Chave Pix removida.';
+              });
+            }}
+          >
+            Remover
+          </button>
+        )}
+        <button
+          className="pn-btn"
+          disabled={!changed || !key.trim()}
+          onClick={() =>
+            fb.run(async () => {
+              await save(key.trim());
+              return 'Chave Pix salva.';
+            })
+          }
+        >
+          Salvar chave
         </button>
       </div>
     </section>

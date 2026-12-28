@@ -21,7 +21,15 @@ import { api, getToken, setToken } from '../lib/api';
 export interface PanelMe {
   failedMessagesToday: number;
   staff: { id: number; name: string; role: 'owner' | 'barber' };
-  shop: { name: string; slug: string; primaryColor: string; logoUrl: string | null; bannerUrl: string | null; acceptedPayments: PayMethod[]; pixAuto?: boolean };
+  shop: { name: string; slug: string; primaryColor: string; logoUrl: string | null; bannerUrl: string | null; acceptedPayments: PayMethod[]; pixAuto?: boolean; pixKey?: PixKey | null };
+}
+
+export type PixKeyType = 'cpf' | 'cnpj' | 'phone' | 'email' | 'random';
+export interface PixKey {
+  type: PixKeyType;
+  key: string;
+  /** Titular, para o cliente conferir antes de pagar */
+  name: string | null;
 }
 
 export type PayMethod = 'pix_manual' | 'cash' | 'debit' | 'credit';

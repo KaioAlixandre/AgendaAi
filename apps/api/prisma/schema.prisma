@@ -81,6 +81,16 @@ enum NotificationType {
   welcome_closed
   /// Resposta automática com a fila pausada (motivo)
   welcome_paused
+  /// Chave Pix da barbearia, enviada pelo barbeiro ao finalizar
+  pix_key
+}
+
+enum PixKeyType {
+  cpf
+  cnpj
+  phone
+  email
+  random
 }
 
 enum NotificationStatus {
@@ -136,6 +146,11 @@ model Shop {
   autoAppliedOpen      Boolean?
   /// Formas de pagamento aceitas (PaymentMethod). Nulo = todas as manuais.
   acceptedPayments     Json?
+  /// Chave Pix para receber na mão, mostrada ao finalizar quando o Mercado Pago não está conectado
+  pixKey               String?    @db.VarChar(77)
+  pixKeyType           PixKeyType?
+  /// Nome do titular, para o cliente conferir antes de pagar
+  pixKeyName           String?    @db.VarChar(80)
   /// Mercado Pago da barbearia, conectado por OAuth na aplicação do Filux (tokens criptografados)
   mpAccessToken        String?    @db.Text
   mpRefreshToken       String?    @db.Text

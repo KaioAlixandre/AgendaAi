@@ -1020,3 +1020,15 @@ body:has(.pn) { font-family: 'Inter Variable', system-ui, sans-serif; background
   .mp-hero h2 { font-size: 1.35rem; }
   .mp-hero-actions .mp-btn, .mp-actions > * { width: 100%; }
 }
+
+/* ------------------------------------------------------------- QR Code da fila (Configurações > Funcionamento) */
+.cfg-qr { display: flex; gap: 18px; align-items: center; }
+.cfg-qr img, .cfg-qr-wait { width: 180px; height: 180px; flex-shrink: 0; border: 1px solid var(--pn-line); border-radius: 12px; background: #fff; }
+.cfg-qr-side { display: grid; gap: 10px; flex: 1; min-width: 0; }
+.cfg-qr-side .pn-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.cfg-qr-side a { color: inherit; }
+@media (max-width: 520px) {
+  .cfg-qr { flex-direction: column; align-items: stretch; }
+  .cfg-qr img, .cfg-qr-wait { align-self: center; }
+  .cfg-qr-side a { text-align: center; }
+}
