@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import Fastify from 'fastify';
+import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import jwt from '@fastify/jwt';
 import multipart from '@fastify/multipart';
@@ -10,6 +11,7 @@ import { ZodError } from 'zod';
 import { AppError } from './lib/errors.js';
 import { setIo, shopRoom } from './lib/realtime.js';
 import { authRoutes } from './routes/auth.js';
+import { sessionRoutes } from './routes/session.js';
 import { profileRoutes } from './routes/profile.js';
 import { publicRoutes } from './routes/public.js';
 import { panelRoutes } from './routes/panel.js';
@@ -34,6 +36,11 @@ const app = Fastify({ logger: { level: 'info' } });
 
 await app.register(cors, { origin: true });
 await app.register(jwt, { secret });
+await app.register(cookie);
+// Login em uso é renovado sozinho: o navegador troca o token guardado pelo novo.
+app.addHook('onSend', async (req, reply) => {
+  if (req.renewedToken && reply.statusCode !== 401) reply.header('x-renewed-token', req.renewedToken).header('cache-control', 'no-store');
+});
 await app.register(multipart, { limits: { fileSize: MAX_UPLOAD_BYTES, files: 1 } });
 mkdirSync(UPLOAD_DIR, { recursive: true });
 await app.register(fastifyStatic, { root: UPLOAD_DIR, prefix: '/uploads/', index: false, list: false });
@@ -63,6 +70,7 @@ app.setErrorHandler((err, _req, reply) => {
 
 app.get('/api/health', async () => ({ ok: true }));
 await app.register(authRoutes, { prefix: '/api' });
+await app.register(sessionRoutes, { prefix: '/api' });
 await app.register(profileRoutes, { prefix: '/api' });
 await app.register(publicRoutes, { prefix: '/api' });
 await app.register(panelRoutes, { prefix: '/api' });

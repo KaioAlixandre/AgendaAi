@@ -15,7 +15,7 @@ import {
 } from '../lib/operation.js';
 import { emitToShop } from '../lib/realtime.js';
 import { prisma } from '../lib/prisma.js';
-import { requireStaff } from '../lib/auth.js';
+import { requireStaff, staffToken } from '../lib/auth.js';
 import { normalizePhone } from '../lib/phone.js';
 import { AppError } from '../lib/errors.js';
 import { PIX_KEY_ERROR, PIX_KEY_TYPES, normalizePixKey, shopPixKey } from '../lib/pix-key.js';
@@ -187,7 +187,9 @@ export async function settingsRoutes(app: FastifyInstance) {
       })
       .parse(req.body);
     if (!(await bcrypt.compare(body.current, staff.passwordHash))) throw new AppError(400, 'Senha atual incorreta');
-    await prisma.staff.update({ where: { id: staff.id }, data: { passwordHash: await bcrypt.hash(body.next, 10) } });
+    const fresh = await prisma.staff.update({ where: { id: staff.id }, data: { passwordHash: await bcrypt.hash(body.next, 10) } });
+    // Encerra os outros aparelhos, mas quem trocou a senha continua logado.
+    req.renewedToken = staffToken(app, fresh);
     return { ok: true };
   });
 

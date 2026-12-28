@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Eye, EyeOff, KeyRound, Lock, Phone, Scissors, UserRound } from 'lucide-react';
-import { api, setToken } from '../lib/api';
+import { api, getToken, setToken } from '../lib/api';
 import type { PublicShop } from '../lib/types';
 import { ShopTabBar, ShopTopBar, TAB_IDS, tabUrl } from '../components/ShopNav';
 import '../shop.css';
@@ -95,6 +95,12 @@ export default function CustomerAuthPage() {
   useEffect(() => {
     document.title = shop ? `${TITLE[mode]} · ${shop.name}` : TITLE[mode];
   }, [mode, shop]);
+
+  // Já logado neste aparelho: não pede a senha de novo.
+  useEffect(() => {
+    if (getToken('customer')) navigate(back, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Menu do topo: "Criar conta" e "Entrar" trocam o formulário sem sair da página.
   useEffect(() => go(wantsRegister ? 'register' : 'login'), [wantsRegister]);

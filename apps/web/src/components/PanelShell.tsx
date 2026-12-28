@@ -124,6 +124,7 @@ export default function PanelShell({
   const navigate = useNavigate();
   const [me, setMe] = useState<PanelMe | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [offline, setOffline] = useState(false);
 
   const loadMe = useCallback(async () => {
     const m = await api<PanelMe>('/panel/me', { auth: 'staff' });
@@ -137,10 +138,26 @@ export default function PanelShell({
       navigate('/painel/login');
       return;
     }
-    loadMe().catch(() => navigate('/painel/login'));
+    let alive = true;
+    let retry: ReturnType<typeof setTimeout>;
+    const load = () =>
+      loadMe()
+        .then(() => alive && setOffline(false))
+        .catch(() => {
+          if (!alive) return;
+          // Só volta ao login se o acesso acabou. Internet fora ou servidor atualizando: tenta de novo.
+          if (!getToken('staff')) return navigate('/painel/login');
+          setOffline(true);
+          retry = setTimeout(load, 4000);
+        });
+    load();
+    return () => {
+      alive = false;
+      clearTimeout(retry);
+    };
   }, [navigate, loadMe]);
 
-  if (!me) return <div className="pn-loading">Carregando…</div>;
+  if (!me) return <div className="pn-loading">{offline ? 'Sem conexão com o servidor. Tentando de novo…' : 'Carregando…'}</div>;
 
   const items = NAV.filter((i) => !i.ownerOnly || me.staff.role === 'owner');
   const mobileItems = items.filter((i) => i.mobile);

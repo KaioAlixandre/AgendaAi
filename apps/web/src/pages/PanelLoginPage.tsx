@@ -1,7 +1,7 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import AuthShell from '../components/AuthShell';
-import { api, setToken } from '../lib/api';
+import { api, restoreSession, setToken } from '../lib/api';
 
 export default function PanelLoginPage() {
   const navigate = useNavigate();
@@ -10,6 +10,11 @@ export default function PanelLoginPage() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  // Já logado neste aparelho: vai direto para o painel.
+  useEffect(() => {
+    restoreSession('staff').then((ok) => ok && navigate('/painel', { replace: true }));
+  }, [navigate]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();

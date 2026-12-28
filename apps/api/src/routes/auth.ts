@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
 import { normalizePhone } from '../lib/phone.js';
+import { customerToken, staffToken } from '../lib/auth.js';
 import { AppError } from '../lib/errors.js';
 import { nextFreeSlug, slugify } from '../lib/slug.js';
 import { randomInt } from 'node:crypto';
@@ -36,7 +37,7 @@ export async function authRoutes(app: FastifyInstance) {
     const customer = await prisma.customer.create({
       data: { name: body.name, phone: body.phone, passwordHash: await bcrypt.hash(body.password, 10) },
     });
-    const token = app.jwt.sign({ typ: 'customer', sub: customer.id }, { expiresIn: '30d' });
+    const token = customerToken(app, customer);
     return { token, customer: { id: customer.id, name: customer.name, phone: customer.phone } };
   });
 
@@ -46,7 +47,7 @@ export async function authRoutes(app: FastifyInstance) {
     if (!customer || !(await bcrypt.compare(body.password, customer.passwordHash))) {
       throw new AppError(401, 'WhatsApp ou senha incorretos');
     }
-    const token = app.jwt.sign({ typ: 'customer', sub: customer.id }, { expiresIn: '30d' });
+    const token = customerToken(app, customer);
     return { token, customer: { id: customer.id, name: customer.name, phone: customer.phone } };
   });
 
@@ -60,10 +61,7 @@ export async function authRoutes(app: FastifyInstance) {
       throw new AppError(401, 'Barbearia, telefone ou senha incorretos');
     }
     if (shop.status !== 'active') throw new AppError(403, 'Barbearia bloqueada');
-    const token = app.jwt.sign(
-      { typ: 'staff', sub: staff.id, shopId: shop.id, role: staff.role },
-      { expiresIn: '12h' },
-    );
+    const token = staffToken(app, staff);
     return { token, staff: { id: staff.id, name: staff.name, role: staff.role }, shop: { slug: shop.slug } };
   });
 
@@ -96,10 +94,7 @@ export async function authRoutes(app: FastifyInstance) {
           include: { staff: true },
         });
         const owner = shop.staff[0];
-        const token = app.jwt.sign(
-          { typ: 'staff', sub: owner.id, shopId: shop.id, role: owner.role },
-          { expiresIn: '12h' },
-        );
+        const token = staffToken(app, owner);
         return { token, staff: { id: owner.id, name: owner.name, role: owner.role }, shop: { slug: shop.slug } };
       } catch (err) {
         if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') continue;
@@ -161,10 +156,11 @@ export async function authRoutes(app: FastifyInstance) {
       throw invalid;
     }
 
+    const passwordHash = await bcrypt.hash(body.password, 10);
     await prisma.$transaction([
       prisma.customer.update({
         where: { id: customer.id },
-        data: { passwordHash: await bcrypt.hash(body.password, 10) },
+        data: { passwordHash },
       }),
       // Invalida este e qualquer outro código pendente.
       prisma.passwordReset.updateMany({
@@ -172,7 +168,7 @@ export async function authRoutes(app: FastifyInstance) {
         data: { usedAt: new Date() },
       }),
     ]);
-    const token = app.jwt.sign({ typ: 'customer', sub: customer.id }, { expiresIn: '30d' });
+    const token = customerToken(app, { id: customer.id, passwordHash });
     return { token, customer: { id: customer.id, name: customer.name, phone: customer.phone } };
   });
 }
