@@ -132,7 +132,7 @@ export async function afterChange(shop: Shop, opts: { justJoinedId?: number } = 
     if (e.id === opts.justJoinedId) {
       // A confirmação de entrada já informa posição e tempo; não manda "almost" em seguida.
       await enqueueMessage(fresh, 'joined', entryPhone(e), vars, e.id);
-      // O 1º da fila já foi avisado de que pode vir: também não recebe o "almost".
+      // O 1º da fila já sabe que é o próximo: também não recebe o "almost", só o "called".
       if (near || est.position === 1) await prisma.queueEntry.update({ where: { id: e.id }, data: { notifiedAt: new Date() } });
     } else if (near) {
       // updateMany condicional evita aviso duplicado se duas mudanças rodarem juntas.

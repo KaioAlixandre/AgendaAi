@@ -18,9 +18,9 @@ export const DEFAULT_TEMPLATES: Record<NotificationType, string> = {
     'Olá, {nome}! 👋 A *{barbearia}* está fechada agora. {proxima_abertura}.\n\n*Horário de funcionamento:*\n{horarios}\n\nQuando estivermos abertos, mande uma mensagem que te enviamos o link da fila. 💈',
 };
 
-/** Texto pronto de {espera}: o 1º da fila não recebe tempo, só o aviso de que já pode vir. */
+/** Texto pronto de {espera}: o 1º da fila não recebe tempo nem "pode vir", porque quem chama é o barbeiro. */
 export function waitText(type: NotificationType, position: number, minutes: number): string {
-  if (position === 1) return 'Já pode vir!';
+  if (position === 1) return 'Você é o próximo! Fique por perto: avisamos aqui quando o barbeiro te chamar.';
   return type === 'almost' ? `Faltam cerca de ${minutes} min, já pode ir voltando.` : `Espera estimada: ~${minutes} min.`;
 }
 

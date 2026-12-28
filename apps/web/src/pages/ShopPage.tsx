@@ -359,7 +359,7 @@ export default function ShopPage() {
                 <Scissors size={22} />
                 <span>
                   <b>{me.status === 'waiting' ? `Você é o ${ord(me.position ?? 0)} da fila` : me.status === 'called' ? 'É a sua vez!' : 'Em atendimento'}</b>
-                  <small>{me.status === 'waiting' ? (me.position === 1 ? 'Já pode vir!' : `Espera de ~${me.waitMin} min`) : me.staffName}</small>
+                  <small>{me.status === 'waiting' ? (me.position === 1 ? 'Você é o próximo. Aguarde ser chamado.' : `Espera de ~${me.waitMin} min`) : me.staffName}</small>
                 </span>
                 <em>Acompanhar <ArrowRight size={17} /></em>
               </Link>
@@ -418,11 +418,11 @@ export default function ShopPage() {
                         <span>Você é o</span>
                         <strong>{ord(me.position ?? 0)}</strong>
                         <span>
-                          da fila · {me.position === 1 ? <b>já pode vir!</b> : <>espera de <b>~{me.waitMin} min</b></>}
+                          da fila · {me.position === 1 ? <b>você é o próximo</b> : <>espera de <b>~{me.waitMin} min</b></>}
                         </span>
                         <small>
                           {me.position === 1
-                            ? 'Você é o próximo a ser atendido.'
+                            ? 'Fique por perto: avisamos quando o barbeiro te chamar.'
                             : 'Pode sair à vontade: avisamos no seu WhatsApp quando estiver perto da sua vez.'}
                         </small>
                       </div>

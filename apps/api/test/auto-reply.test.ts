@@ -11,9 +11,10 @@ describe('espera nas mensagens da fila', () => {
   const msg = (type: 'joined' | 'almost', posicao: number, tempo: number) =>
     render(DEFAULT_TEMPLATES[type], { nome: 'Ana', barbearia: 'Zé', link: 'x', posicao, tempo, espera: waitText(type, posicao, tempo) });
 
-  it('o 1º da fila não recebe tempo, só que já pode vir', () => {
+  it('o 1º da fila não recebe tempo, e só o barbeiro diz que pode vir', () => {
     for (const type of ['joined', 'almost'] as const) {
-      expect(msg(type, 1, 30)).toContain('Já pode vir!');
+      expect(msg(type, 1, 30)).toContain('Você é o próximo!');
+      expect(msg(type, 1, 30)).not.toMatch(/pode vir/i);
       expect(msg(type, 1, 30)).not.toMatch(/min\b|\{/);
     }
   });
