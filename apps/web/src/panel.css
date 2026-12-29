@@ -1032,3 +1032,71 @@ body:has(.pn) { font-family: 'Inter Variable', system-ui, sans-serif; background
   .cfg-qr img, .cfg-qr-wait { align-self: center; }
   .cfg-qr-side a { text-align: center; }
 }
+
+/* ------------------------------------------------------------------ Finalizar atendimento (checkout) */
+/* Só o miolo rola: o botão de confirmar fica sempre à vista. */
+.pn-modal.co { max-width: 940px; padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+.co .pn-modal-head { margin: 0; padding: 20px 28px; border-bottom: 1px solid var(--pn-line); }
+.co .pn-modal-head h2 { font-size: 1.4rem; overflow-wrap: anywhere; }
+.co h3 { margin: 0; font-size: 1.08rem; font-weight: 700; }
+.co-body { display: grid; grid-template-columns: minmax(0, 330px) minmax(0, 1fr); overflow: auto; min-height: 0; flex: 1; }
+.co-bill { background: #faf8f6; border-right: 1px solid var(--pn-line); padding: 24px 28px; display: flex; flex-direction: column; }
+.co-bill ul { list-style: none; margin: 12px 0 20px; padding: 0; }
+.co-bill li { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--pn-line); }
+.co-bill li span:last-child, .co-total { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.co-discount { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: auto; }
+.co .cx-money { width: 140px; flex-shrink: 0; }
+.co .cx-money input { width: 100%; text-align: right; }
+.co-total { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-top: 18px; padding-top: 18px; border-top: 2px solid var(--pn-text); font-weight: 600; }
+.co-total strong { font-size: 2rem; line-height: 1.1; letter-spacing: -.03em; }
+.co-pay { padding: 24px 28px; min-height: 400px; }
+.co-pay-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
+.co .co-split.on { background: var(--primary-soft); border-color: var(--primary); }
+.co-methods { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.co-method {
+  display: flex; align-items: center; gap: 14px; min-height: 84px; padding: 14px 16px; text-align: left; font: inherit; color: var(--pn-text);
+  background: #fff; border: 2px solid #ddd6ce; border-radius: 14px; cursor: pointer; transition: border-color .12s, background .12s;
+}
+.co-method.wide { grid-column: 1 / -1; }
+.co-method:hover { border-color: var(--primary-line); }
+.co-method.on { border-color: var(--primary); background: var(--primary-soft); }
+.co-method:focus-visible { outline: 3px solid var(--primary-line); outline-offset: 2px; }
+.co-method-icon { width: 46px; height: 46px; border-radius: 12px; display: grid; place-items: center; background: #f1eeea; color: var(--pn-muted); flex-shrink: 0; }
+.co-method.on .co-method-icon { background: var(--primary); color: #fff; }
+.co-method-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.co-method-text b { font-size: 1.08rem; }
+.co-method-text small { color: var(--pn-muted); font-size: .86rem; }
+.co-method-check { color: var(--primary); flex-shrink: 0; }
+.co-amounts { display: grid; gap: 10px; margin-top: 18px; }
+.co-amounts label { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 600; }
+.co-diff { margin: 0; text-align: right; color: var(--danger); font-weight: 600; }
+.co-pay .pix-key { margin-top: 18px; padding: 16px; }
+.co-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; padding: 16px 28px calc(16px + env(safe-area-inset-bottom)); border-top: 1px solid var(--pn-line); }
+.co-foot .pn-error { width: 100%; margin: 0; }
+.co-foot .pn-btn { min-height: 52px; font-size: 1.05rem; }
+.co-foot .pn-btn.ok { min-width: 260px; }
+@media (max-width: 760px) {
+  .pn-modal-bg:has(.co) { place-items: end center; padding: 0; }
+  .pn-modal.co { max-width: none; max-height: 96dvh; border-radius: 18px 18px 0 0; }
+  .co .pn-modal-head { padding: 14px 18px; }
+  .co .pn-modal-head h2 { font-size: 1.2rem; }
+  .co-body { grid-template-columns: minmax(0, 1fr); align-content: start; }
+  .co-bill { border-right: 0; border-bottom: 1px solid var(--pn-line); padding: 16px 18px; }
+  .co-bill ul { margin: 4px 0 12px; }
+  .co-bill li { padding: 7px 0; }
+  .co-total { margin-top: 12px; padding-top: 12px; }
+  .co-pay { padding: 18px; min-height: 0; }
+  .co-methods { gap: 10px; }
+  /* compacto para todas as formas caberem sem rolar, mesmo com conta longa */
+  .co-bill ul { max-height: 126px; overflow: auto; }
+  .co-pay-head { flex-wrap: nowrap; margin-bottom: 12px; }
+  .co-split { flex-shrink: 0; }
+  .co-split-long { display: none; }
+  .co-method { min-height: 58px; gap: 10px; padding: 8px 10px; }
+  .co-method:not(.wide) small { display: none; }
+  .co-method-icon { width: 36px; height: 36px; border-radius: 10px; }
+  .co-method-text b { font-size: 1rem; }
+  .co-foot { padding: 12px 18px calc(12px + env(safe-area-inset-bottom)); }
+  .co-foot .pn-btn { padding-inline: 14px; }
+  .co-foot .pn-btn.ok { flex: 1; min-width: 0; }
+}

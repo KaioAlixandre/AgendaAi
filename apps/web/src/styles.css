@@ -106,10 +106,6 @@ button, input, select { font: inherit; }
 .modal { background: #fff; width: 100%; max-width: 460px; border-radius: 18px 18px 0 0; padding: 18px 18px calc(18px + env(safe-area-inset-bottom)); max-height: 92vh; overflow: auto; }
 @media (min-width: 600px) { .modal { border-radius: 18px; } }
 .modal h2 { margin: 0 0 14px; font-size: 1.1rem; }
-.pay-row { display: grid; grid-template-columns: 1fr 120px 36px; gap: 8px; margin-bottom: 8px; }
-.pay-row select, .pay-row input { padding: 10px; border: 1px solid var(--line); border-radius: 10px; }
-.totals { display: flex; justify-content: space-between; padding: 6px 0; }
-.totals.big { font-weight: 700; font-size: 1.1rem; }
 
 /* TV */
 .tv { min-height: 100vh; background: #0c0a09; color: #fff; padding: 4vh 5vw; font-size: 2.2vw; }

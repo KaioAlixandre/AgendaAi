@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, Copy, QrCode, Send } from 'lucide-react';
+import { Banknote, Check, CheckCircle2, Copy, CreditCard, QrCode, Send, Split, Zap } from 'lucide-react';
 import { api, brl } from '../lib/api';
 import type { PixCharge, Service } from '../lib/types';
 import ServicePicker from './ServicePicker';
@@ -16,15 +16,15 @@ export interface FinishEntry {
   pixPending?: { id: number; amountCents: number } | null;
 }
 
-const PIX_AUTO = { value: 'pix_auto', label: 'Pix QR Code (Mercado Pago)' };
+const PIX_AUTO = { value: 'pix_auto', label: 'Pix com QR Code', hint: 'Confirma sozinho pelo Mercado Pago', icon: <Zap size={24} /> };
 const METHODS = [
-  { value: 'pix_manual', label: 'Pix' },
-  { value: 'cash', label: 'Dinheiro' },
-  { value: 'debit', label: 'Débito' },
-  { value: 'credit', label: 'Crédito' },
+  { value: 'pix_manual', label: 'Pix', hint: 'Você confere', icon: <QrCode size={24} /> },
+  { value: 'cash', label: 'Dinheiro', hint: 'Vai para a gaveta', icon: <Banknote size={24} /> },
+  { value: 'debit', label: 'Débito', hint: 'Na maquininha', icon: <CreditCard size={24} /> },
+  { value: 'credit', label: 'Crédito', hint: 'Na maquininha', icon: <CreditCard size={24} /> },
 ];
 
-const toCents = (v: string) => Math.round(parseFloat(v.replace(',', '.') || '0') * 100);
+const toCents = (v: string) => Math.round(parseFloat(v.replace(',', '.')) * 100) || 0;
 const fromCents = (c: number) => (c / 100).toFixed(2).replace('.', ',');
 
 const KEY_LABEL: Record<PixKey['type'], string> = { cpf: 'CPF', cnpj: 'CNPJ', phone: 'Celular', email: 'E-mail', random: 'Chave aleatória' };
@@ -100,20 +100,40 @@ export function FinishModal({ entry, onClose, onDone }: { entry: FinishEntry; on
   const [discount, setDiscount] = useState('0,00');
   const total = Math.max(0, entry.totalCents - toCents(discount));
   const [rows, setRows] = useState([{ method: first, amount: fromCents(entry.totalCents) }]);
+  /** Dividindo, os cartões marcam/desmarcam formas; sem dividir, tocar em um troca a forma. */
+  const [split, setSplit] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
   const paid = rows.reduce((s, r) => s + toCents(r.amount), 0);
   const diff = total - paid;
 
-  function setRow(i: number, patch: Partial<(typeof rows)[number]>) {
-    setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  /** Uma forma só paga tudo; com mais, a última absorve a diferença. */
+  function settle(list: typeof rows, due: number) {
+    const others = list.slice(0, -1).reduce((sum, r) => sum + toCents(r.amount), 0);
+    return list.map((r, i) => (i === list.length - 1 ? { ...r, amount: fromCents(Math.max(0, due - others)) } : r));
   }
 
-  // Ao mudar o desconto com uma forma só, ajusta o valor automaticamente.
+  function pick(method: string) {
+    if (!split) return setRows([{ method, amount: fromCents(total) }]);
+    if (!rows.some((r) => r.method === method)) return setRows([...rows, { method, amount: fromCents(Math.max(0, diff)) }]);
+    if (rows.length > 1) setRows(settle(rows.filter((r) => r.method !== method), total));
+  }
+
+  // Com duas formas, digitar o valor de uma já calcula a outra.
+  function changeAmount(i: number, amount: string) {
+    const rest = fromCents(Math.max(0, total - toCents(amount)));
+    setRows(rows.map((r, j) => (j === i ? { ...r, amount } : rows.length === 2 ? { ...r, amount: rest } : r)));
+  }
+
+  function toggleSplit() {
+    if (split) setRows(settle(rows.slice(0, 1), total));
+    setSplit(!split);
+  }
+
   function changeDiscount(v: string) {
     setDiscount(v);
-    if (rows.length === 1) setRows([{ ...rows[0], amount: fromCents(Math.max(0, entry.totalCents - toCents(v))) }]);
+    setRows(settle(rows, Math.max(0, entry.totalCents - toCents(v))));
   }
 
   async function confirm() {
@@ -138,65 +158,95 @@ export function FinishModal({ entry, onClose, onDone }: { entry: FinishEntry; on
   }
 
   if (pix) return <PixModal name={entry.name} initial={pix} onClose={onClose} onPaid={onDone} onBack={() => setPix(null)} />;
-  const usesPix = rows.some((r) => r.method === PIX_AUTO.value);
-  const usesManualPix = rows.some((r) => r.method === 'pix_manual');
-  const manualPixCents = rows.filter((r) => r.method === 'pix_manual').reduce((s, r) => s + toCents(r.amount), 0);
+  const centsOf = (method: string) => rows.filter((r) => r.method === method).reduce((sum, r) => sum + toCents(r.amount), 0);
+  const usesPix = centsOf(PIX_AUTO.value) > 0;
+  const manualPixCents = centsOf('pix_manual');
+  const usesManualPix = manualPixCents > 0;
 
   return (
-    <div className="modal-bg" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <h2>Finalizar • {entry.name}</h2>
-        {entry.items.map((i, k) => (
-          <div className="totals" key={k}><span>{i.name}</span><span>{brl(i.priceCents * i.qty)}</span></div>
-        ))}
-        <label className="field" style={{ marginTop: 8 }}>
-          <span>Desconto (R$)</span>
-          <input value={discount} onChange={(e) => changeDiscount(e.target.value)} inputMode="decimal" />
-        </label>
-        <div className="totals big"><span>Total</span><span>{brl(total)}</span></div>
+    <Modal title={`Finalizar • ${entry.name}`} className="co" onClose={onClose}>
+      <div className="co-body">
+        <section className="co-bill" aria-label="Resumo da conta">
+          <h3>Resumo</h3>
+          <ul>
+            {entry.items.map((i, k) => (
+              <li key={k}><span>{i.qty > 1 && `${i.qty}× `}{i.name}</span><span>{brl(i.priceCents * i.qty)}</span></li>
+            ))}
+          </ul>
+          <label className="co-discount">
+            <span>Desconto</span>
+            <span className="cx-money">
+              <span>R$</span>
+              <input value={discount} onChange={(e) => changeDiscount(e.target.value)} onFocus={(e) => e.target.select()} inputMode="decimal" />
+            </span>
+          </label>
+          <div className="co-total"><span>Total</span><strong>{brl(total)}</strong></div>
+        </section>
 
-        <h2 style={{ marginTop: 14 }}>Pagamento</h2>
-        {rows.map((r, i) => (
-          <div className="pay-row" key={i}>
-            <select value={r.method} onChange={(e) => setRow(i, { method: e.target.value })}>
-              {methods.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
-            </select>
-            <input value={r.amount} onChange={(e) => setRow(i, { amount: e.target.value })} inputMode="decimal" />
-            <button className="btn ghost sm" disabled={rows.length === 1} onClick={() => setRows(rows.filter((_, j) => j !== i))}>✕</button>
+        <section className="co-pay">
+          <div className="co-pay-head">
+            <h3 id="co-pay-title">{split ? 'Marque as formas usadas' : 'Como o cliente vai pagar?'}</h3>
+            {methods.length > 1 && (
+              <button type="button" className={`pn-btn outline sm co-split${split ? ' on' : ''}`} aria-pressed={split} onClick={toggleSplit}>
+                <Split size={16} /> <span>Dividir<span className="co-split-long"> pagamento</span></span>
+              </button>
+            )}
           </div>
-        ))}
-        <button
-          className="btn ghost sm"
-          onClick={() => setRows([...rows, { method: methods.find((m) => m.value !== rows[rows.length - 1].method)?.value ?? first, amount: fromCents(Math.max(0, diff)) }])}
-        >
-          ＋ Dividir pagamento
-        </button>
-        {diff !== 0 && (
-          <p style={{ color: 'var(--danger)' }}>
-            {diff > 0 ? `Faltam ${brl(diff)}` : `Passou ${brl(-diff)} do total`}
-          </p>
-        )}
-        {/* Sem Mercado Pago, o cliente paga na chave e o barbeiro confere antes de confirmar. */}
-        {!pixAuto && usesManualPix && pixKey && <PixKeyBox entry={entry} pixKey={pixKey} amountCents={manualPixCents} />}
-        {!pixAuto && usesManualPix && !pixKey && staff.role === 'owner' && (
-          <p className="pix-hint">
-            <Link to="/painel/config?aba=conta">Cadastre a chave Pix</Link> para mostrar e enviar ao cliente por aqui.
-          </p>
-        )}
-        {usesPix && (
-          <p className="pix-hint">
-            O atendimento fecha sozinho quando o cliente pagar o QR Code. Ele também aparece na página do cliente.
-          </p>
-        )}
-        {error && <div className="error" style={{ marginTop: 12 }}>{error}</div>}
-        <div className="btn-row" style={{ marginTop: 14 }}>
-          <button className="btn ok" disabled={busy || diff !== 0 || rows.filter((r) => r.method === PIX_AUTO.value).length > 1} onClick={confirm}>
-            {usesPix ? (busy ? 'Gerando QR Code…' : 'Gerar QR Code do Pix') : 'Confirmar pagamento'}
-          </button>
-          <button className="btn ghost" onClick={onClose}>Cancelar</button>
-        </div>
+          <div className="co-methods" role="group" aria-labelledby="co-pay-title">
+            {methods.map((m) => {
+              const on = rows.some((r) => r.method === m.value);
+              return (
+                <button key={m.value} type="button" className={`co-method${on ? ' on' : ''}${m.value === PIX_AUTO.value ? ' wide' : ''}`} aria-pressed={on} onClick={() => pick(m.value)}>
+                  <span className="co-method-icon">{m.icon}</span>
+                  <span className="co-method-text"><b>{m.label}</b><small>{m.hint}</small></span>
+                  {on && <Check className="co-method-check" size={20} aria-hidden="true" />}
+                </button>
+              );
+            })}
+          </div>
+
+          {split && (
+            <div className="co-amounts">
+              {rows.map((r, i) => {
+                const label = methods.find((m) => m.value === r.method)?.label ?? 'Pix';
+                return (
+                  <label key={r.method}>
+                    <span>{label}</span>
+                    <span className="cx-money">
+                      <span>R$</span>
+                      <input value={r.amount} onChange={(e) => changeAmount(i, e.target.value)} onFocus={(e) => e.target.select()} inputMode="decimal" aria-label={`Valor em ${label}`} />
+                    </span>
+                  </label>
+                );
+              })}
+              {diff !== 0 && (
+                <p className="co-diff" role="status">{diff > 0 ? `Faltam ${brl(diff)}` : `Passou ${brl(-diff)} do total`}</p>
+              )}
+            </div>
+          )}
+
+          {/* Sem Mercado Pago, o cliente paga na chave e o barbeiro confere antes de confirmar. */}
+          {!pixAuto && usesManualPix && pixKey && <PixKeyBox entry={entry} pixKey={pixKey} amountCents={manualPixCents} />}
+          {!pixAuto && usesManualPix && !pixKey && staff.role === 'owner' && (
+            <p className="pix-hint">
+              <Link to="/painel/config?aba=conta">Cadastre a chave Pix</Link> para mostrar e enviar ao cliente por aqui.
+            </p>
+          )}
+          {usesPix && (
+            <p className="pix-hint">
+              O atendimento fecha sozinho quando o cliente pagar o QR Code. Ele também aparece na página do cliente.
+            </p>
+          )}
+        </section>
       </div>
-    </div>
+      <div className="co-foot">
+        {error && <div className="pn-error" role="alert">{error}</div>}
+        <button className="pn-btn outline" onClick={onClose}>Cancelar</button>
+        <button className="pn-btn ok" disabled={busy || diff !== 0} onClick={confirm}>
+          {usesPix ? (busy ? 'Gerando QR Code…' : 'Gerar QR Code do Pix') : busy ? 'Confirmando…' : `Confirmar ${brl(total)}`}
+        </button>
+      </div>
+    </Modal>
   );
 }
 

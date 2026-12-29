@@ -1,11 +1,12 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import filuxLogo from '../assets/filux-logo.png';
 import '../landing.css';
 
 export function Brand() {
   return (
     <Link to="/" className="lp-brand" aria-label="Filux, página inicial">
-      <span aria-hidden="true">F</span>Filux
+      <span><img src={filuxLogo} alt="" /></span>Filux
     </Link>
   );
 }
