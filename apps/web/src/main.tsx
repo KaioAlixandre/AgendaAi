@@ -19,7 +19,7 @@ import ClientsPage from './pages/ClientsPage';
 import CashPage from './pages/CashPage';
 import ThemesPage from './pages/ThemesPage';
 import PaymentsPage from './pages/PaymentsPage';
-import { ComingSoon } from './components/PanelShell';
+import { PanelLayout } from './components/PanelShell';
 import ReportsPage from './pages/ReportsPage';
 
 // Quem já entrou neste aparelho continua logado mesmo se o navegador apagou o login guardado.
@@ -36,15 +36,17 @@ const render = () =>
           <Route path="/b/:slug" element={<ShopPage />} />
           <Route path="/b/:slug/entrar" element={<CustomerAuthPage />} />
           <Route path="/painel/login" element={<PanelLoginPage />} />
-          <Route path="/painel" element={<PanelPage />} />
-          <Route path="/painel/config" element={<SettingsPage />} />
-          <Route path="/painel/temas" element={<ThemesPage />} />
-          <Route path="/painel/pagamentos" element={<PaymentsPage />} />
-          <Route path="/painel/caixa" element={<CashPage />} />
-          <Route path="/painel/clientes" element={<ClientsPage />} />
-          <Route path="/painel/servicos" element={<ServicesPage />} />
-          <Route path="/painel/barbeiros" element={<StaffPage />} />
-          <Route path="/painel/relatorios" element={<ReportsPage />} />
+          <Route element={<PanelLayout />}>
+            <Route path="/painel" element={<PanelPage />} />
+            <Route path="/painel/config" element={<SettingsPage />} />
+            <Route path="/painel/temas" element={<ThemesPage />} />
+            <Route path="/painel/pagamentos" element={<PaymentsPage />} />
+            <Route path="/painel/caixa" element={<CashPage />} />
+            <Route path="/painel/clientes" element={<ClientsPage />} />
+            <Route path="/painel/servicos" element={<ServicesPage />} />
+            <Route path="/painel/barbeiros" element={<StaffPage />} />
+            <Route path="/painel/relatorios" element={<ReportsPage />} />
+          </Route>
           <Route path="/tv/:slug" element={<TvPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

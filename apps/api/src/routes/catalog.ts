@@ -7,13 +7,21 @@ import { imageUrlSchema as imageUrl } from '../lib/images.js';
 
 const idParams = z.object({ id: z.coerce.number().int().positive() });
 
-const serviceBody = z.object({
+const serviceFields = z.object({
   name: z.string().trim().min(1, 'Informe o nome').max(80),
   priceCents: z.number().int().min(0, 'Preço inválido').max(10_000_00),
+  /** Total, com a pausa incluída. */
   durationMin: z.number().int().min(5, 'A duração mínima é 5 min').max(480, 'Duração muito longa'),
+  /** Química: aplicação, depois o produto age com o barbeiro livre; o resto é a finalização. */
+  beforeMin: z.number().int().min(0).default(0),
+  pauseMin: z.number().int().min(0).default(0),
   imageUrl,
   active: z.boolean().default(true),
 });
+const serviceBody = serviceFields
+  .refine((s) => !s.pauseMin || s.beforeMin > 0, 'Informe o tempo de aplicação')
+  .refine((s) => !s.pauseMin || s.beforeMin + s.pauseMin <= s.durationMin, 'A duração total precisa incluir a aplicação e a pausa')
+  .transform((s) => (s.pauseMin ? s : { ...s, beforeMin: 0 }));
 
 const productBody = z.object({
   name: z.string().trim().min(1, 'Informe o nome').max(80),

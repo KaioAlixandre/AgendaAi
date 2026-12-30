@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { Link, NavLink, useNavigate } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
   Contact,
@@ -99,28 +99,12 @@ function NotifyBell({ me }: { me: PanelMe }) {
   );
 }
 
-export default function PanelShell({
-  title,
-  subtitle,
-  mobileTitle,
-  titleExtra,
-  actions,
-  mobileHeaderExtra,
-  children,
-}: {
-  title: string;
-  /** Linha de apoio abaixo do título. */
-  subtitle?: string;
-  /** Mostra título e subtítulo também no celular (abaixo do cabeçalho). */
-  mobileTitle?: boolean;
-  /** Ao lado do título (ex.: selo "Fila aberta"). */
-  titleExtra?: ReactNode;
-  /** Botões à direita do topo (desktop). */
-  actions?: ReactNode;
-  /** Ao lado do nome da barbearia no cabeçalho do celular. */
-  mobileHeaderExtra?: ReactNode;
-  children: (me: PanelMe) => ReactNode;
-}) {
+/**
+ * Moldura fixa do painel: menu lateral, barra do celular e os dados de quem está logado. Fica
+ * montada enquanto se troca de aba; só a página dentro do Outlet muda.
+ */
+export function PanelLayout() {
+  const { pathname } = useLocation();
   const navigate = useNavigate();
   const [me, setMe] = useState<PanelMe | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -130,9 +114,9 @@ export default function PanelShell({
     const m = await api<PanelMe>('/panel/me', { auth: 'staff' });
     setMe(m);
     document.documentElement.style.setProperty('--primary', m.shop.primaryColor);
-    document.title = `${title} · ${m.shop.name}`;
-  }, [title]);
+  }, []);
 
+  // A cada aba confere o acesso e atualiza os dados em segundo plano, sem esconder a tela.
   useEffect(() => {
     if (!getToken('staff')) {
       navigate('/painel/login');
@@ -155,7 +139,11 @@ export default function PanelShell({
       alive = false;
       clearTimeout(retry);
     };
-  }, [navigate, loadMe]);
+  }, [navigate, loadMe, pathname]);
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [pathname]);
 
   if (!me) return <div className="pn-loading">{offline ? 'Sem conexão com o servidor. Tentando de novo…' : 'Carregando…'}</div>;
 
@@ -197,43 +185,7 @@ export default function PanelShell({
           </button>
         </aside>
 
-        <main className="pn-main">
-          {/* Cabeçalho só do celular */}
-          <header className="pn-mhead">
-            <ShopLogo name={me.shop.name} logoUrl={me.shop.logoUrl} size={44} />
-            <strong>{me.shop.name}</strong>
-            <div className="grow" />
-            {mobileHeaderExtra ?? <NotifyBell me={me} />}
-          </header>
-          {mobileTitle && (
-            <div className="pn-mtitle">
-              <h1>{title}</h1>
-              {subtitle && <p>{subtitle}</p>}
-            </div>
-          )}
-
-          {/* Topo do desktop */}
-          <header className="pn-top">
-            <div className="pn-top-title">
-              <h1>{title}</h1>
-              {subtitle && <p>{subtitle}</p>}
-            </div>
-            {titleExtra}
-            <div className="grow" />
-            {actions ?? (
-              <>
-                <NotifyBell me={me} />
-                <span className="pn-top-sep" />
-                <span className="pn-top-shop">
-                  <ShopLogo name={me.shop.name} logoUrl={me.shop.logoUrl} size={40} />
-                  {me.shop.name}
-                </span>
-              </>
-            )}
-          </header>
-
-          <div className="pn-content">{children(me)}</div>
-        </main>
+        <Outlet />
 
         <nav className="pn-tabs">
           {mobileItems.map((i) => (
@@ -244,7 +196,7 @@ export default function PanelShell({
           ))}
           <button
             onClick={() => setMoreOpen(true)}
-            className={moreItems.some((i) => i.to === window.location.pathname) ? 'on' : ''}
+            className={moreItems.some((i) => i.to === pathname) ? 'on' : ''}
           >
             <MoreHorizontal size={22} />
             <span>Mais</span>
@@ -275,6 +227,75 @@ export default function PanelShell({
       </div>
       </RefreshContext.Provider>
     </MeContext.Provider>
+  );
+}
+
+/** Página do painel, dentro do PanelLayout: título, ações e conteúdo. */
+export default function PanelShell({
+  title,
+  subtitle,
+  mobileTitle,
+  titleExtra,
+  actions,
+  mobileHeaderExtra,
+  children,
+}: {
+  title: string;
+  /** Linha de apoio abaixo do título. */
+  subtitle?: string;
+  /** Mostra título e subtítulo também no celular (abaixo do cabeçalho). */
+  mobileTitle?: boolean;
+  /** Ao lado do título (ex.: selo "Fila aberta"). */
+  titleExtra?: ReactNode;
+  /** Botões à direita do topo (desktop). */
+  actions?: ReactNode;
+  /** Ao lado do nome da barbearia no cabeçalho do celular. */
+  mobileHeaderExtra?: ReactNode;
+  children: (me: PanelMe) => ReactNode;
+}) {
+  const me = usePanelMe();
+  useEffect(() => {
+    document.title = `${title} · ${me.shop.name}`;
+  }, [title, me.shop.name]);
+
+  return (
+    <main className="pn-main">
+      {/* Cabeçalho só do celular */}
+      <header className="pn-mhead">
+        <ShopLogo name={me.shop.name} logoUrl={me.shop.logoUrl} size={44} />
+        <strong>{me.shop.name}</strong>
+        <div className="grow" />
+        {mobileHeaderExtra ?? <NotifyBell me={me} />}
+      </header>
+      {mobileTitle && (
+        <div className="pn-mtitle">
+          <h1>{title}</h1>
+          {subtitle && <p>{subtitle}</p>}
+        </div>
+      )}
+
+      {/* Topo do desktop */}
+      <header className="pn-top">
+        <div className="pn-top-title">
+          <h1>{title}</h1>
+          {subtitle && <p>{subtitle}</p>}
+        </div>
+        {titleExtra}
+        <div className="grow" />
+        {actions ?? (
+          <>
+            <NotifyBell me={me} />
+            <span className="pn-top-sep" />
+            <span className="pn-top-shop">
+              <ShopLogo name={me.shop.name} logoUrl={me.shop.logoUrl} size={40} />
+              {me.shop.name}
+            </span>
+          </>
+        )}
+      </header>
+
+      <div className="pn-content">{children(me)}</div>
+    </main>
   );
 }
 

@@ -35,7 +35,7 @@ export interface HistoryItem {
 export interface PublicEntry {
   id: number;
   name: string;
-  status: 'waiting' | 'called' | 'in_service';
+  status: 'waiting' | 'called' | 'in_service' | 'processing';
   position: number | null;
   waitMin: number | null;
   staffName: string | null;
@@ -66,7 +66,9 @@ export interface PublicShop {
 
 export interface MyEntry {
   id: number;
-  status: 'waiting' | 'called' | 'in_service';
+  /** Química: hora prevista de retirar o produto */
+  processingUntil: string | null;
+  status: 'waiting' | 'called' | 'in_service' | 'processing';
   position: number | null;
   waitMin: number | null;
   staffName: string | null;

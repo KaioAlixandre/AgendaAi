@@ -6,7 +6,7 @@ import { normalizePhone } from '../lib/phone.js';
 import { acceptedPayments, assertAccepted, publicOperation, scheduleStatus } from '../lib/operation.js';
 import { emitToShop, watchedShops } from '../lib/realtime.js';
 import { enqueueMessage, enqueuePixKey } from '../messages/service.js';
-import { estimateNewcomer, estimateQueue, publicName, shouldNotifyAlmost, pauseInfo, type Estimate } from './logic.js';
+import { estimateNewcomer, estimateQueue, nextPause, publicName, servicePhases, shouldNotifyAlmost, pauseInfo, type Estimate } from './logic.js';
 
 const ACTIVE = ['waiting', 'called', 'in_service'] as const;
 
@@ -22,6 +22,11 @@ export const entryName = (e: FullEntry) => e.customer?.name ?? e.guestName ?? 'C
 export const entryPhone = (e: FullEntry) => e.customer?.phone ?? e.guestPhone ?? null;
 const entryDuration = (e: FullEntry) =>
   e.items.filter((i) => i.type === 'service').reduce((s, i) => s + i.durationMin * i.qty, 0);
+const entryPhases = (e: FullEntry) => servicePhases(e.items.filter((i) => i.type === 'service'));
+/** Para as telas, a pausa da química é um status próprio; no banco continua in_service. */
+const viewStatus = (e: FullEntry) => (e.status === 'in_service' && e.processingUntil ? ('processing' as const) : e.status);
+/** Atendimentos que prendem o barbeiro (quem está com o produto agindo não prende). */
+const OCCUPIES = { status: { in: ['called', 'in_service'] }, processingUntil: null } satisfies Prisma.QueueEntryWhereInput;
 const entryTotal = (e: FullEntry) => e.items.reduce((s, i) => s + i.priceCents * i.qty, 0);
 const brl = (cents: number) =>
   (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -61,6 +66,10 @@ async function compute(shop: Shop, now = new Date()): Promise<Computed> {
     joinedAt: e.joinedAt,
     startedAt: e.startedAt,
     durationMin: entryDuration(e),
+    phases: entryPhases(e),
+    pausesDone: e.pausesDone,
+    resumedAt: e.resumedAt,
+    processingUntil: e.processingUntil,
   }));
   const estimates = new Map(estimateQueue(logic, barbers, now).map((x) => [x.id, x]));
   return { barbers, entries, estimates, newcomerWaitMin: estimateNewcomer(logic, barbers, now) };
@@ -77,7 +86,7 @@ function toPublic(shop: Shop, c: Computed) {
     entries: c.entries.map((e) => ({
       id: e.id,
       name: publicName(entryName(e)),
-      status: e.status,
+      status: viewStatus(e),
       position: c.estimates.get(e.id)?.position ?? null,
       waitMin: c.estimates.get(e.id)?.waitMin ?? null,
       staffName: e.staff?.name ?? null,
@@ -181,6 +190,8 @@ async function loadServices(shopId: number, serviceIds: number[]) {
     nameSnapshot: s.name,
     priceCents: s.priceCents,
     durationMin: s.durationMin,
+    beforeMin: s.beforeMin,
+    pauseMin: s.pauseMin,
   }));
 }
 
@@ -219,7 +230,8 @@ export async function myEntry(shop: Shop, customerId: number) {
   const est = c.estimates.get(entry.id);
   return {
     id: entry.id,
-    status: entry.status,
+    status: viewStatus(entry),
+    processingUntil: entry.processingUntil,
     position: est?.position ?? null,
     waitMin: est?.waitMin ?? null,
     staffName: entry.staff?.name ?? null,
@@ -302,7 +314,12 @@ export async function panelQueue(shop: Shop) {
     pixPending: pending.find((p) => p.queueEntryId === e.id) ?? null,
     name: entryName(e),
     phone: entryPhone(e),
-    status: e.status,
+    status: viewStatus(e),
+    processingUntil: e.processingUntil,
+    /** Minutos da próxima pausa prevista (química), ou null */
+    nextPauseMin: nextPause(entryPhases(e), e.pausesDone),
+    /** Quanto o barbeiro fica preso até a primeira pausa ou o fim */
+    firstWorkMin: entryPhases(e)[0],
     source: e.source,
     position: c.estimates.get(e.id)?.position ?? null,
     waitMin: c.estimates.get(e.id)?.waitMin ?? null,
@@ -325,12 +342,14 @@ export async function panelQueue(shop: Shop) {
     select: { id: true, name: true },
   });
   const team = staff.map((s) => {
-    const current = c.entries.find((e) => e.staffId === s.id && e.status !== 'waiting');
+    const current = c.entries.find((e) => e.staffId === s.id && e.status !== 'waiting' && !e.processingUntil);
     return {
       id: s.id,
       name: s.name,
       state: current ? (current.status === 'called' ? 'calling' : 'in_service') : 'free',
       customer: current ? entryName(current) : null,
+      /** Clientes dele com o produto agindo */
+      processing: c.entries.filter((e) => e.staffId === s.id && e.processingUntil).length,
     };
   });
 
@@ -361,15 +380,14 @@ async function getEntry(shop: Shop, id: number) {
   return entry;
 }
 
-export async function callNext(shop: Shop, staff: Staff) {
-  const busy = await prisma.queueEntry.findFirst({
-    where: {
-      shopId: shop.id,
-      staffId: staff.id,
-      queueDate: todayIn(shop.timezone),
-      status: { in: ['called', 'in_service'] },
-    },
+const currentOf = (shop: Shop, staff: Staff) =>
+  prisma.queueEntry.findFirst({
+    where: { shopId: shop.id, staffId: staff.id, queueDate: todayIn(shop.timezone), ...OCCUPIES },
+    include: entryInclude,
   });
+
+export async function callNext(shop: Shop, staff: Staff) {
+  const busy = await currentOf(shop, staff);
   if (busy) throw new AppError(409, 'Você já tem um cliente chamado ou em atendimento');
 
   // Tenta pegar o primeiro da fila; o update condicional evita que dois barbeiros chamem o mesmo.
@@ -400,6 +418,53 @@ export async function startService(shop: Shop, staff: Staff, id: number) {
     where: { id },
     data: { status: 'in_service', startedAt: new Date(), staffId: entry.staffId ?? staff.id },
   });
+  await afterChange(shop);
+}
+
+/** Produto agindo: o cliente espera na barbearia e o barbeiro fica livre. */
+export async function startProcessing(shop: Shop, id: number, minutes: number) {
+  await getEntry(shop, id);
+  const now = new Date();
+  const { count } = await prisma.queueEntry.updateMany({
+    where: { id, status: 'in_service', processingUntil: null },
+    data: { processingStartedAt: now, processingUntil: new Date(now.getTime() + minutes * 60_000) },
+  });
+  if (!count) throw new AppError(409, 'Só dá para pausar um cliente em atendimento');
+  await afterChange(shop);
+}
+
+/** Mais ou menos tempo de produto. Se já venceu, o acréscimo conta a partir de agora. */
+export async function adjustProcessing(shop: Shop, id: number, delta: number) {
+  const entry = await getEntry(shop, id);
+  if (entry.status !== 'in_service' || !entry.processingUntil) throw new AppError(409, 'Este cliente não está com produto agindo');
+  const now = Date.now();
+  const until = new Date(Math.max(now, Math.max(now, entry.processingUntil.getTime()) + delta * 60_000));
+  // Condicional: se alguém retomou nesse meio tempo, a pausa não volta.
+  await prisma.queueEntry.updateMany({ where: { id, processingUntil: { not: null } }, data: { processingUntil: until } });
+  await afterChange(shop);
+}
+
+/** Tempo em que retomar desfaz um toque errado em "Produto agindo", sem gastar a pausa. */
+const UNDO_MS = 60_000;
+
+/** Volta a atender quem estava com o produto agindo. Outro barbeiro pode assumir e vira o responsável. */
+export async function resumeService(shop: Shop, staff: Staff, id: number) {
+  const entry = await getEntry(shop, id);
+  if (entry.status !== 'in_service' || !entry.processingUntil) throw new AppError(409, 'Este cliente não está com produto agindo');
+  const busy = await currentOf(shop, staff);
+  if (busy) throw new AppError(409, `Finalize ${entryName(busy)} antes de retomar ${entryName(entry)}`);
+  const now = new Date();
+  const undo = entry.processingUntil > now && now.getTime() - (entry.processingStartedAt?.getTime() ?? 0) < UNDO_MS;
+  const { count } = await prisma.queueEntry.updateMany({
+    where: { id, status: 'in_service', processingUntil: { not: null } },
+    data: {
+      processingStartedAt: null,
+      processingUntil: null,
+      staffId: staff.id,
+      ...(undo ? {} : { pausesDone: { increment: 1 }, resumedAt: now }),
+    },
+  });
+  if (!count) throw new AppError(409, 'Este cliente já foi retomado');
   await afterChange(shop);
 }
 
@@ -517,6 +582,8 @@ export async function completeFinish(
       where: { id },
       data: {
         status: 'done',
+        processingStartedAt: null,
+        processingUntil: null,
         finishedAt: now,
         startedAt: entry.startedAt ?? entry.calledAt ?? now,
         staffId: entry.staffId ?? staffId,

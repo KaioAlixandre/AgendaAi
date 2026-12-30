@@ -221,7 +221,12 @@ model Service {
   shopId      Int
   name        String
   priceCents  Int
+  /// Duração total, com a pausa do produto incluída
   durationMin Int
+  /// Química: minutos de aplicação antes da pausa (0 = serviço sem pausa)
+  beforeMin   Int     @default(0)
+  /// Química: minutos do produto agindo, com o barbeiro livre para outro cliente
+  pauseMin    Int     @default(0)
   imageUrl    String?
   active      Boolean @default(true)
   sort        Int     @default(0)
@@ -256,6 +261,13 @@ model QueueEntry {
   startedAt  DateTime?
   finishedAt DateTime?
   notifiedAt DateTime?
+  /// Produto agindo: status continua in_service, mas o barbeiro está livre. Nulo = sem pausa agora.
+  processingStartedAt DateTime?
+  /// Hora prevista de retirar o produto
+  processingUntil     DateTime?
+  /// Quantas pausas já terminaram e quando o barbeiro retomou pela última vez
+  pausesDone          Int       @default(0)
+  resumedAt           DateTime?
 
   shop          Shop             @relation(fields: [shopId], references: [id])
   customer      Customer?        @relation(fields: [customerId], references: [id])
@@ -277,6 +289,8 @@ model QueueEntryItem {
   nameSnapshot String
   priceCents   Int
   durationMin  Int      @default(0)
+  beforeMin    Int      @default(0)
+  pauseMin     Int      @default(0)
   qty          Int      @default(1)
 
   entry QueueEntry @relation(fields: [queueEntryId], references: [id], onDelete: Cascade)

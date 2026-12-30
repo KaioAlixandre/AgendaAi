@@ -32,7 +32,7 @@ export async function authRoutes(app: FastifyInstance) {
       })
       .parse(req.body);
     if (await prisma.customer.findUnique({ where: { phone: body.phone } })) {
-      throw new AppError(409, 'Este WhatsApp já tem cadastro. Faça login.');
+      throw new AppError(409, 'Este WhatsApp já tem uma conta Filux, que vale para todas as barbearias. Entre com a mesma senha.');
     }
     const customer = await prisma.customer.create({
       data: { name: body.name, phone: body.phone, passwordHash: await bcrypt.hash(body.password, 10) },

@@ -358,7 +358,7 @@ export default function ShopPage() {
               <Link className={`sp-now ${me.status}`} to={tabUrl(shop.slug, 'servicos')}>
                 <Scissors size={22} />
                 <span>
-                  <b>{me.status === 'waiting' ? `Você é o ${ord(me.position ?? 0)} da fila` : me.status === 'called' ? 'É a sua vez!' : 'Em atendimento'}</b>
+                  <b>{me.status === 'waiting' ? `Você é o ${ord(me.position ?? 0)} da fila` : me.status === 'called' ? 'É a sua vez!' : me.status === 'processing' ? 'Produto agindo' : 'Em atendimento'}</b>
                   <small>{me.status === 'waiting' ? (me.position === 1 ? 'Você é o próximo. Aguarde ser chamado.' : `Espera de ~${me.waitMin} min`) : me.staffName}</small>
                 </span>
                 <em>Acompanhar <ArrowRight size={17} /></em>
@@ -431,6 +431,17 @@ export default function ShopPage() {
                       <div className="sp-me-pos">
                         <strong className="sm">É a sua vez! ✂️</strong>
                         <span>{me.staffName ? `${me.staffName} está te chamando.` : 'Pode vir.'}</span>
+                      </div>
+                    )}
+                    {me.status === 'processing' && (
+                      <div className="sp-me-pos">
+                        <strong className="sm">Produto agindo</strong>
+                        <span>
+                          {me.processingUntil && new Date(me.processingUntil).getTime() > Date.now()
+                            ? <>Continua por volta das <b>{new Date(me.processingUntil).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</b></>
+                            : 'O barbeiro já vai te chamar.'}
+                        </span>
+                        <small>Fique na barbearia: {me.staffName ?? 'o barbeiro'} continua o seu atendimento.</small>
                       </div>
                     )}
                     {me.status === 'in_service' && (

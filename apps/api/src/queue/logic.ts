@@ -11,7 +11,31 @@ export interface LogicEntry {
   startedAt?: Date | null;
   calledAt?: Date | null;
   durationMin: number;
+  /** Etapas alternadas [trabalho, pausa, trabalho…] de quem tem química. Sem isso, durationMin direto. */
+  phases?: number[];
+  /** Pausas já encerradas e quando o barbeiro retomou. */
+  pausesDone?: number;
+  resumedAt?: Date | null;
+  /** Produto agindo agora: até quando. O barbeiro está livre. */
+  processingUntil?: Date | null;
 }
+
+/**
+ * Etapas de um atendimento: [trabalho, pausa, trabalho, …], sempre começando e terminando em trabalho.
+ * Os serviços sem pausa entram depois da química (o cliente costuma lavar e só então cortar).
+ */
+export function servicePhases(items: { durationMin: number; beforeMin: number; pauseMin: number }[]): number[] {
+  const phases = [0];
+  for (const i of items.filter((x) => x.pauseMin > 0)) {
+    phases[phases.length - 1] += i.beforeMin;
+    phases.push(i.pauseMin, Math.max(0, i.durationMin - i.beforeMin - i.pauseMin));
+  }
+  for (const i of items.filter((x) => x.pauseMin <= 0)) phases[phases.length - 1] += i.durationMin;
+  return phases;
+}
+
+/** Tempo da próxima pausa prevista, ou null se não falta nenhuma. */
+export const nextPause = (phases: number[], pausesDone: number): number | null => phases[pausesDone * 2 + 1] ?? null;
 
 export interface Estimate {
   id: number;
@@ -25,39 +49,63 @@ const MIN = 60_000;
 
 /**
  * Simula a fila única: cada barbeiro fica livre num instante; o próximo da fila
- * vai para o barbeiro que fica livre primeiro.
+ * vai para o barbeiro que fica livre primeiro. Durante a pausa de uma química o barbeiro
+ * atende a fila, e quem está com o produto vencido passa na frente de quem aguarda.
  *
  * @param barbers quantos barbeiros estão atendendo hoje (mínimo 1)
  */
 export function estimateQueue(entries: LogicEntry[], barbers: number, now: Date): Estimate[] {
   const t0 = now.getTime();
   const freeAt: number[] = [];
+  /** Clientes em pausa: quando podem ser retomados e as etapas que faltam. */
+  const returning: { readyAt: number; phases: number[] }[] = [];
 
-  // Atendimentos em curso ocupam um barbeiro até terminarem.
+  const phasesOf = (e: LogicEntry) => e.phases ?? [e.durationMin];
+  /** Etapas que faltam depois de `done` pausas. Pausa extra, fora do previsto, repete a última etapa. */
+  const after = (e: LogicEntry, done: number) => {
+    const all = phasesOf(e);
+    return all.slice(Math.min(done * 2, all.length - 1));
+  };
+  /** Trabalha a primeira etapa até `end`; se depois vem pausa, agenda a volta. */
+  const work = (phases: number[], end: number) => {
+    if (phases.length > 1) returning.push({ readyAt: end + phases[1] * MIN, phases: phases.slice(2) });
+    return end;
+  };
+
   for (const e of entries) {
-    if (e.status === 'in_service') {
-      const start = (e.startedAt ?? now).getTime();
-      freeAt.push(Math.max(t0, start + e.durationMin * MIN));
+    if (e.status === 'in_service' && e.processingUntil) {
+      // Produto agindo não ocupa barbeiro.
+      returning.push({ readyAt: Math.max(t0, e.processingUntil.getTime()), phases: after(e, (e.pausesDone ?? 0) + 1) });
+    } else if (e.status === 'in_service') {
+      // Atendimentos em curso ocupam um barbeiro até o fim da etapa.
+      const phases = after(e, e.pausesDone ?? 0);
+      const start = (e.resumedAt ?? e.startedAt ?? now).getTime();
+      freeAt.push(work(phases, Math.max(t0, start + phases[0] * MIN)));
+    } else if (e.status === 'called') {
+      // Chamados ainda vão começar: ocupam um barbeiro a partir de agora.
+      const phases = phasesOf(e);
+      freeAt.push(work(phases, t0 + phases[0] * MIN));
     }
-  }
-  // Chamados ainda vão começar: ocupam um barbeiro a partir de agora.
-  for (const e of entries) {
-    if (e.status === 'called') freeAt.push(t0 + e.durationMin * MIN);
   }
   // Barbeiros livres.
   const servers = Math.max(1, barbers, freeAt.length);
   while (freeAt.length < servers) freeAt.push(t0);
-  // Se há mais ocupados que barbeiros, só os "barbers" primeiros a liberar contam.
-  freeAt.sort((a, b) => a - b);
 
   const waiting = entries
     .filter((e) => e.status === 'waiting')
     .sort((a, b) => a.joinedAt.getTime() - b.joinedAt.getTime() || a.id - b.id);
 
   return waiting.map((e, i) => {
-    freeAt.sort((a, b) => a - b);
+    for (;;) {
+      freeAt.sort((a, b) => a - b);
+      returning.sort((a, b) => a.readyAt - b.readyAt);
+      if (!returning.length || returning[0].readyAt > freeAt[0]) break;
+      const back = returning.shift()!;
+      freeAt[0] = work(back.phases, freeAt[0] + back.phases[0] * MIN);
+    }
     const start = freeAt[0];
-    freeAt[0] = start + e.durationMin * MIN;
+    const phases = phasesOf(e);
+    freeAt[0] = work(phases, start + phases[0] * MIN);
     return { id: e.id, position: i + 1, waitMin: Math.round((start - t0) / MIN) };
   });
 }

@@ -1,0 +1,14 @@
+-- AlterTable
+ALTER TABLE `Service` ADD COLUMN `beforeMin` INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN `pauseMin` INTEGER NOT NULL DEFAULT 0;
+
+-- AlterTable
+ALTER TABLE `QueueEntry` ADD COLUMN `pausesDone` INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN `processingStartedAt` DATETIME(3) NULL,
+    ADD COLUMN `processingUntil` DATETIME(3) NULL,
+    ADD COLUMN `resumedAt` DATETIME(3) NULL;
+
+-- AlterTable
+ALTER TABLE `QueueEntryItem` ADD COLUMN `beforeMin` INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN `pauseMin` INTEGER NOT NULL DEFAULT 0;
+

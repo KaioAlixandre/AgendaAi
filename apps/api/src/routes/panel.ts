@@ -60,6 +60,32 @@ export async function panelRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
+  // Produto agindo: libera o barbeiro para o próximo da fila até a hora de retirar.
+  app.post('/panel/queue/:id/processing', async (req) => {
+    const { shop } = await requireStaff(req);
+    const { id } = idParams.parse(req.params);
+    const { minutes } = z
+      .object({ minutes: z.number().int().min(1, 'Informe os minutos').max(240, 'No máximo 240 minutos') })
+      .parse(req.body);
+    await queue.startProcessing(shop, id, minutes);
+    return { ok: true };
+  });
+
+  app.post('/panel/queue/:id/processing/adjust', async (req) => {
+    const { shop } = await requireStaff(req);
+    const { id } = idParams.parse(req.params);
+    const { delta } = z.object({ delta: z.number().int().min(-60).max(60) }).parse(req.body);
+    await queue.adjustProcessing(shop, id, delta);
+    return { ok: true };
+  });
+
+  app.post('/panel/queue/:id/resume', async (req) => {
+    const { staff, shop } = await requireStaff(req);
+    const { id } = idParams.parse(req.params);
+    await queue.resumeService(shop, staff, id);
+    return { ok: true };
+  });
+
   app.post('/panel/queue/:id/finish', async (req) => {
     const { staff, shop } = await requireStaff(req);
     const { id } = idParams.parse(req.params);

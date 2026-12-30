@@ -22,6 +22,8 @@ interface ServiceItem {
   name: string;
   priceCents: number;
   durationMin: number;
+  beforeMin: number;
+  pauseMin: number;
   imageUrl: string | null;
   active: boolean;
   sort: number;
@@ -160,7 +162,7 @@ function Catalog({ me }: { me: PanelMe }) {
                     )}
                   </div>
                   <span className="cat-dur">
-                    <Clock size={16} /> {s.durationMin} min
+                    <Clock size={16} /> {s.durationMin} min{s.pauseMin > 0 && ` (${s.pauseMin} de pausa)`}
                   </span>
                   <div className="cat-card-foot">
                     <span className="cat-price">{brl(s.priceCents)}</span>
@@ -380,12 +382,14 @@ function ActiveToggle({
 }) {
   return (
     <span className="cat-active">
-      <span className={`pill sm ${active ? 'open' : 'waiting'}`}>{active ? 'Ativo' : 'Inativo'}</span>
+      {/* Quem pode editar vê só a chave: com o selo ao lado, os dois não cabem no card. */}
+      {!editable && <span className={`pill sm ${active ? 'open' : 'waiting'}`}>{active ? 'Ativo' : 'Inativo'}</span>}
       {editable && (
         <button
           role="switch"
           aria-checked={active}
-          aria-label={`${active ? 'Desativar' : 'Ativar'} ${label}`}
+          aria-label={`${label} ativo`}
+          title={active ? 'Ativo: aparece para os clientes. Toque para desativar.' : 'Inativo: escondido dos clientes. Toque para ativar.'}
           className={`switch ${active ? 'on' : ''}`}
           onClick={() => onChange(!active)}
         >
@@ -487,14 +491,37 @@ export function ImagePicker({
   );
 }
 
+function MinutesField({ label, value, onChange, placeholder }: { label: string; value: string; onChange: (v: string) => void; placeholder: string }) {
+  return (
+    <label className="pn-field">
+      <span>{label}</span>
+      <input value={value} onChange={(e) => onChange(e.target.value.replace(/\D/g, '').slice(0, 3))} inputMode="numeric" placeholder={placeholder} />
+    </label>
+  );
+}
+
 function ServiceModal({ item, onClose, onSaved }: { item: ServiceItem | null; onClose: () => void; onSaved: () => void }) {
   const [name, setName] = useState(item?.name ?? '');
   const [price, setPrice] = useState(item ? fromCents(item.priceCents) : '');
   const [duration, setDuration] = useState(item ? String(item.durationMin) : '');
+  // Química: aplicação, produto agindo (barbeiro livre) e finalização. A duração total é a soma.
+  const [chemical, setChemical] = useState(!!item?.pauseMin);
+  const [before, setBefore] = useState(item?.pauseMin ? String(item.beforeMin) : '');
+  const [pause, setPause] = useState(item?.pauseMin ? String(item.pauseMin) : '');
+  const [after, setAfter] = useState(item?.pauseMin ? String(item.durationMin - item.beforeMin - item.pauseMin) : '');
+  const total = chemical ? Number(before) + Number(pause) + Number(after) : Number(duration);
+  const timesOk = chemical ? Number(before) > 0 && Number(pause) > 0 && after !== '' : !!duration;
   const [imageUrl, setImageUrl] = useState(item?.imageUrl ?? null);
   const [active, setActive] = useState(item?.active ?? true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  function toggleChemical(on: boolean) {
+    setChemical(on);
+    // Aproveita o que já foi digitado ao trocar de um modo para o outro.
+    if (on && !before) setBefore(duration);
+    if (!on && total) setDuration(String(total));
+  }
 
   async function save() {
     setBusy(true);
@@ -503,7 +530,9 @@ function ServiceModal({ item, onClose, onSaved }: { item: ServiceItem | null; on
       const body = {
         name,
         priceCents: toCents(price),
-        durationMin: Number(duration),
+        durationMin: total,
+        beforeMin: chemical ? Number(before) : 0,
+        pauseMin: chemical ? Number(pause) : 0,
         imageUrl,
         active,
       };
@@ -532,16 +561,31 @@ function ServiceModal({ item, onClose, onSaved }: { item: ServiceItem | null; on
               <span>Preço (R$)</span>
               <input value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" placeholder="40,00" />
             </label>
-            <label className="pn-field">
-              <span>Duração (min)</span>
-              <input
-                value={duration}
-                onChange={(e) => setDuration(e.target.value.replace(/\D/g, '').slice(0, 3))}
-                inputMode="numeric"
-                placeholder="30"
-              />
-            </label>
+            {chemical ? (
+              <div className="pn-field">
+                <span>Duração total</span>
+                <output className="svc-total">{total} min</output>
+              </div>
+            ) : (
+              <MinutesField label="Duração (min)" value={duration} onChange={setDuration} placeholder="30" />
+            )}
           </div>
+          <label className="pn-check svc-chem">
+            <input type="checkbox" checked={chemical} onChange={(e) => toggleChemical(e.target.checked)} />
+            Tem tempo de ação do produto (química)
+          </label>
+          {chemical && (
+            <>
+              <div className="svc-steps">
+                <MinutesField label="Aplicação (min)" value={before} onChange={setBefore} placeholder="30" />
+                <MinutesField label="Produto agindo (min)" value={pause} onChange={setPause} placeholder="40" />
+                <MinutesField label="Finalização (min)" value={after} onChange={setAfter} placeholder="20" />
+              </div>
+              <small className="att-muted field-hint">
+                Enquanto o produto age, o barbeiro fica livre para chamar o próximo da fila.
+              </small>
+            </>
+          )}
           <small className="att-muted field-hint">A duração é usada para calcular o tempo de espera da fila.</small>
         </div>
       </div>
@@ -551,7 +595,7 @@ function ServiceModal({ item, onClose, onSaved }: { item: ServiceItem | null; on
       </label>
       <div className="pn-modal-foot">
         <button className="pn-btn outline" onClick={onClose}>Cancelar</button>
-        <button className="pn-btn" disabled={busy || !name.trim() || !price || !duration} onClick={save}>
+        <button className="pn-btn" disabled={busy || !name.trim() || !price || !timesOk} onClick={save}>
           {item ? 'Salvar alterações' : 'Cadastrar serviço'}
         </button>
       </div>

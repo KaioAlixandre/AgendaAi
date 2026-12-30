@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertCircle,
@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Clock,
   Coins,
+  FlaskConical,
   List,
   Megaphone,
   MoreHorizontal,
@@ -25,13 +26,14 @@ import { useShopEvents } from '../lib/socket';
 import type { Service } from '../lib/types';
 import PanelShell, { initials, type PanelMe } from '../components/PanelShell';
 import { FinishModal, ManualModal, PauseModal, PixModal } from '../components/QueueModals';
+import { ProcessingList, ProcessingModal, isDue, minutesLeft, useDueAlarm, useSecondClock } from '../components/Processing';
 import type { PixCharge } from '../lib/types';
 
 interface PanelEntry {
   id: number;
   name: string;
   phone: string | null;
-  status: 'waiting' | 'called' | 'in_service' | 'done' | 'no_show' | 'cancelled';
+  status: 'waiting' | 'called' | 'in_service' | 'processing' | 'done' | 'no_show' | 'cancelled';
   source: 'app' | 'manual';
   position: number | null;
   waitMin: number | null;
@@ -41,6 +43,12 @@ interface PanelEntry {
   startedAt: string | null;
   finishedAt: string | null;
   durationMin: number;
+  /** Produto agindo até esta hora */
+  processingUntil: string | null;
+  /** Próxima pausa prevista no cadastro do serviço */
+  nextPauseMin: number | null;
+  /** Quanto o barbeiro fica preso até a primeira pausa ou o fim */
+  firstWorkMin: number;
   totalCents: number;
   items: { name: string; priceCents: number; qty: number }[];
   pixPending: { id: number; amountCents: number } | null;
@@ -51,6 +59,7 @@ interface TeamMember {
   name: string;
   state: 'free' | 'calling' | 'in_service';
   customer: string | null;
+  processing: number;
 }
 
 interface PanelData {
@@ -74,6 +83,7 @@ const STATUS_LABEL: Record<PanelEntry['status'], string> = {
   waiting: 'Aguardando',
   called: 'Chamado',
   in_service: 'Em atendimento',
+  processing: 'Produto agindo',
   done: 'Finalizado',
   no_show: 'Não veio',
   cancelled: 'Saiu',
@@ -196,7 +206,19 @@ function Attendance({ me }: { me: PanelMe }) {
   }
   const [manualOpen, setManualOpen] = useState(false);
   const [pausing, setPausing] = useState(false);
+  const [askProcessing, setAskProcessing] = useState<PanelEntry | null>(null);
   const now = useNow();
+  // Quem vence primeiro aparece primeiro.
+  const processing = useMemo(
+    () =>
+      (data?.active ?? [])
+        .filter((e) => e.status === 'processing')
+        .sort((a, b) => new Date(a.processingUntil!).getTime() - new Date(b.processingUntil!).getTime()),
+    [data],
+  );
+  const myProcessing = useMemo(() => processing.filter((e) => e.staff?.id === me.staff.id), [processing, me.staff.id]);
+  const clock = useSecondClock(processing.length > 0);
+  useDueAlarm(myProcessing, clock);
 
   const load = useCallback(async () => {
     try {
@@ -245,7 +267,7 @@ function Attendance({ me }: { me: PanelMe }) {
 
   const waiting = data.active.filter((e) => e.status === 'waiting');
   const inProgress = data.active.filter((e) => e.status !== 'waiting');
-  const mine = inProgress.find((e) => e.staff?.id === me.staff.id);
+  const mine = inProgress.find((e) => e.staff?.id === me.staff.id && e.status !== 'processing');
   const done = data.finished.filter((e) => e.status === 'done');
   const dayTotal = done.reduce((s, e) => s + e.totalCents, 0);
   // Na lista: primeiro quem está sendo atendido/chamado, depois a fila na ordem.
@@ -253,6 +275,19 @@ function Attendance({ me }: { me: PanelMe }) {
 
   const callNext = () => run(() => api('/panel/queue/next', { method: 'POST', auth: 'staff' }));
   const start = (e: PanelEntry) => run(() => api(`/panel/queue/${e.id}/start`, { method: 'POST', auth: 'staff' }));
+  const startProcessing = (e: PanelEntry, minutes: number) =>
+    run(() => api(`/panel/queue/${e.id}/processing`, { method: 'POST', auth: 'staff', body: { minutes } }));
+  const adjustProcessing = (e: { id: number }, delta: number) =>
+    run(() => api(`/panel/queue/${e.id}/processing/adjust`, { method: 'POST', auth: 'staff', body: { delta } }));
+  const resume = (e: { id: number; name: string; staff: { id: number; name: string } | null }) => {
+    if (e.staff && e.staff.id !== me.staff.id && !confirm(`Assumir o atendimento de ${e.name}? Ele passa de ${e.staff.name} para você.`)) return;
+    run(() => api(`/panel/queue/${e.id}/resume`, { method: 'POST', auth: 'staff' }));
+  };
+  // Com você livre: produto vencido vem antes da fila; se ainda não venceu, avisa se o próximo cabe na pausa.
+  const back = mine ? undefined : myProcessing[0];
+  const backDue = back && isDue(back, clock) ? back : undefined;
+  const next = waiting[0];
+  const over = back && !backDue && next ? next.firstWorkMin - minutesLeft(back, clock) : null;
   const noShow = (e: PanelEntry) => {
     if (confirm(`Marcar ${e.name} como não compareceu? Ele sai da fila e recebe um aviso.`)) {
       run(() => api(`/panel/queue/${e.id}/no-show`, { method: 'POST', auth: 'staff' }));
@@ -265,9 +300,22 @@ function Attendance({ me }: { me: PanelMe }) {
 
       {/* Ações principais */}
       <div className="att-actions">
-        <button className="pn-btn xl att-call" disabled={busy || !!mine || waiting.length === 0} onClick={callNext}>
-          <Megaphone size={28} /> Chamar próximo
-        </button>
+        {backDue ? (
+          <>
+            <button className="pn-btn xl att-call" disabled={busy} onClick={() => resume(backDue)}>
+              <Play size={26} fill="#fff" /> <span className="att-call-name">Retomar {backDue.name.split(' ')[0]}</span>
+            </button>
+            {waiting.length > 0 && (
+              <button className="pn-btn outline att-manual" disabled={busy} onClick={callNext}>
+                <Megaphone size={20} /> Chamar próximo
+              </button>
+            )}
+          </>
+        ) : (
+          <button className="pn-btn xl att-call" disabled={busy || !!mine || waiting.length === 0} onClick={callNext}>
+            <Megaphone size={28} /> Chamar próximo
+          </button>
+        )}
         <button className="pn-btn outline att-manual" onClick={() => setManualOpen(true)}>
           <Plus size={22} color="var(--primary)" /> Encaixe
         </button>
@@ -282,6 +330,16 @@ function Attendance({ me }: { me: PanelMe }) {
           <Users size={18} /> {waiting.length} aguardando • Próximo: ~{data.newcomerWaitMin} min
         </div>
       </div>
+
+      {over !== null && back && (
+        <p className={`att-fit ${over > 0 ? 'over' : ''}`} role="status">
+          <Clock size={18} />
+          <span>
+            <b>{next.name}</b>, {services(next)} ({next.firstWorkMin} min):{' '}
+            {over > 0 ? `passa ${over} min da hora de retirar o produto de ${back.name}.` : `cabe na pausa de ${back.name}.`}
+          </span>
+        </p>
+      )}
 
       <div className="att-grid">
         <div className="att-left">
@@ -320,19 +378,36 @@ function Attendance({ me }: { me: PanelMe }) {
                       <QrCode size={18} /> Aguardando Pix de {brl(mine.pixPending.amountCents)}
                     </button>
                   ) : (
-                    <button className="pn-btn ok" disabled={busy} onClick={() => setFinishing(mine)}>
-                      <CheckCircle2 size={18} /> Finalizar e cobrar
-                    </button>
+                    <>
+                      {mine.nextPauseMin !== null && (
+                        <button className="pn-btn" disabled={busy} onClick={() => startProcessing(mine, mine.nextPauseMin!)}>
+                          <FlaskConical size={18} /> Produto agindo ({mine.nextPauseMin} min)
+                        </button>
+                      )}
+                      <button className={`pn-btn ${mine.nextPauseMin !== null ? 'outline' : 'ok'}`} disabled={busy} onClick={() => setFinishing(mine)}>
+                        <CheckCircle2 size={18} /> Finalizar e cobrar
+                      </button>
+                    </>
                   )}
                 </div>
               </>
             ) : (
               <p className="att-mine-none">
                 Nenhum cliente com você agora.{' '}
-                {waiting.length > 0 ? 'Toque em “Chamar próximo” para chamar o primeiro da fila.' : 'A fila está vazia.'}
+                {backDue ? `Retome ${backDue.name}: o tempo do produto acabou.` : waiting.length > 0 ? 'Toque em “Chamar próximo” para chamar o primeiro da fila.' : 'A fila está vazia.'}
               </p>
             )}
           </section>
+
+          <ProcessingList
+            entries={processing}
+            myId={me.staff.id}
+            now={clock}
+            busy={busy}
+            current={mine?.name}
+            onResume={resume}
+            onAdjust={adjustProcessing}
+          />
 
           {/* Fila */}
           <section className="pn-card att-queue">
@@ -349,10 +424,10 @@ function Attendance({ me }: { me: PanelMe }) {
                       <th>#</th>
                       <th>Cliente</th>
                       <th>Serviço(s)</th>
-                      <th>Duração</th>
-                      <th>Valor</th>
+                      <th className="col-dur">Duração</th>
+                      <th className="col-value">Valor</th>
                       <th>Espera estimada</th>
-                      <th>Entrada</th>
+                      <th className="col-joined">Entrada</th>
                       <th>Status</th>
                       <th aria-label="Ações" />
                     </tr>
@@ -367,15 +442,15 @@ function Attendance({ me }: { me: PanelMe }) {
                           {e.source === 'app' && <span className="att-tag" title="Entrou pelo app"><Smartphone size={13} /></span>}
                         </td>
                         <td className="wrap">{services(e)}</td>
-                        <td>{e.durationMin} min</td>
-                        <td>{brl(e.totalCents)}</td>
+                        <td className="col-dur">{e.durationMin} min</td>
+                        <td className="col-value">{brl(e.totalCents)}</td>
                         <td>{e.status === 'waiting' ? `~${e.waitMin} min` : e.staff?.name ?? '–'}</td>
-                        <td>{hhmm(e.joinedAt)}</td>
+                        <td className="col-joined">{hhmm(e.joinedAt)}</td>
                         <td>
                           <span className={`pill ${e.status}`}>{STATUS_LABEL[e.status]}</span>
                         </td>
                         <td>
-                          <RowMenu entry={e} busy={busy} onStart={start} onFinish={(e) => (e.pixPending ? openPix(e) : setFinishing(e))} onNoShow={noShow} />
+                          <RowMenu entry={e} busy={busy} onStart={start} onFinish={(e) => (e.pixPending ? openPix(e) : setFinishing(e))} onNoShow={noShow} onProcessing={setAskProcessing} />
                         </td>
                       </tr>
                     ))}
@@ -394,7 +469,7 @@ function Attendance({ me }: { me: PanelMe }) {
                         </span>
                       </div>
                       <span className={`pill ${e.status}`}>{STATUS_LABEL[e.status]}</span>
-                      <RowMenu entry={e} busy={busy} onStart={start} onFinish={(e) => (e.pixPending ? openPix(e) : setFinishing(e))} onNoShow={noShow} />
+                      <RowMenu entry={e} busy={busy} onStart={start} onFinish={(e) => (e.pixPending ? openPix(e) : setFinishing(e))} onNoShow={noShow} onProcessing={setAskProcessing} />
                     </li>
                   ))}
                 </ul>
@@ -440,6 +515,7 @@ function Attendance({ me }: { me: PanelMe }) {
                 <div>
                   <strong>{t.name}</strong>
                   <span className={`att-state ${t.state}`}>{TEAM_LABEL[t.state]}</span>
+                  {t.processing > 0 && <span className="att-muted"> • {t.processing} com produto agindo</span>}
                 </div>
               </div>
             ))}
@@ -475,6 +551,16 @@ function Attendance({ me }: { me: PanelMe }) {
             setPixView(null);
             if (e) setFinishing({ ...e, pixPending: null });
             load();
+          }}
+        />
+      )}
+      {askProcessing && (
+        <ProcessingModal
+          name={askProcessing.name}
+          onClose={() => setAskProcessing(null)}
+          onStart={(minutes) => {
+            startProcessing(askProcessing, minutes);
+            setAskProcessing(null);
           }}
         />
       )}
@@ -519,12 +605,14 @@ function RowMenu({
   onStart,
   onFinish,
   onNoShow,
+  onProcessing,
 }: {
   entry: PanelEntry;
   busy: boolean;
   onStart: (e: PanelEntry) => void;
   onFinish: (e: PanelEntry) => void;
   onNoShow: (e: PanelEntry) => void;
+  onProcessing: (e: PanelEntry) => void;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -540,7 +628,8 @@ function RowMenu({
 
   const actions: { label: string; fn: () => void; danger?: boolean }[] = [];
   if (entry.status === 'called') actions.push({ label: 'Iniciar atendimento', fn: () => onStart(entry) });
-  if (entry.status === 'in_service') actions.push({ label: 'Finalizar e cobrar', fn: () => onFinish(entry) });
+  if (entry.status === 'in_service' && !entry.pixPending) actions.push({ label: 'Produto agindo…', fn: () => onProcessing(entry) });
+  if (entry.status === 'in_service' || entry.status === 'processing') actions.push({ label: 'Finalizar e cobrar', fn: () => onFinish(entry) });
   if (entry.status === 'waiting' || entry.status === 'called') {
     actions.push({ label: 'Não compareceu', fn: () => onNoShow(entry), danger: true });
   }

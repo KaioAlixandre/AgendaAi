@@ -87,6 +87,7 @@ body:has(.pn) { font-family: 'Inter Variable', system-ui, sans-serif; background
 .pill.waiting { background: #efebe7; color: #44403c; }
 .pill.called { background: var(--amber-soft); color: #b45309; }
 .pill.in_service { background: var(--blue-soft); color: var(--blue); }
+.pill.processing { background: #ede9fe; color: #6d28d9; }
 .pill.done { background: var(--green-soft); color: var(--green); }
 .pill.no_show, .pill.cancelled { background: #fee2e2; color: #b91c1c; }
 .pill-btn { border: 0; cursor: pointer; font: inherit; }
@@ -180,6 +181,11 @@ body:has(.pn) { font-family: 'Inter Variable', system-ui, sans-serif; background
 .att-table .num { font-weight: 600; }
 .att-name { font-weight: 500; font-size: 1rem; }
 .att-tag { display: inline-grid; place-items: center; margin-left: 6px; color: #a8a29e; vertical-align: -1px; }
+/* Sem espaço, a tabela perde a hora de entrada, depois a duração e por fim o valor, para o menu "…" nunca sair do cartão. */
+.att-queue { container-type: inline-size; }
+@container (max-width: 880px) { .att-table .col-joined { display: none; } }
+@container (max-width: 780px) { .att-table .col-dur { display: none; } }
+@container (max-width: 700px) { .att-table .col-value { display: none; } }
 .att-cards { display: none; }
 
 .row-menu { position: relative; display: inline-block; }
@@ -294,8 +300,13 @@ body:has(.pn) { font-family: 'Inter Variable', system-ui, sans-serif; background
 .cat-card-body { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 6px 4px 4px 0; }
 .cat-card-head { display: flex; align-items: center; gap: 6px; }
 .cat-card-head strong { flex: 1; font-size: 1.15rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cat-grid .cat-card-head { align-items: flex-start; }
+.cat-grid .cat-card-head strong { white-space: normal; overflow-wrap: anywhere; line-height: 1.25; padding-top: 3px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.cat-card .cat-thumb { position: relative; }
+.cat-card.off .cat-thumb::after { content: 'Inativo'; position: absolute; inset: auto 0 0; padding: 4px; text-align: center; font-size: .8rem; font-weight: 600; background: #44403c; color: #fff; }
+.cat-active .switch { flex-shrink: 0; }
 .cat-dur { display: inline-flex; align-items: center; gap: 6px; color: var(--pn-muted); margin-top: 2px; }
-.cat-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 6px; }
+.cat-card-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; margin-top: auto; padding-top: 6px; }
 .cat-price { font-size: 1.4rem; font-weight: 700; letter-spacing: -.01em; }
 .cat-price.sm { font-size: 1rem; display: block; }
 .cat-active { display: inline-flex; align-items: center; gap: 8px; }
@@ -383,11 +394,8 @@ body:has(.pn) { font-family: 'Inter Variable', system-ui, sans-serif; background
   .cat-side { display: none; }
   .cat-grid { grid-template-columns: 1fr; gap: 10px; }
   .cat-thumb { width: 84px; height: 84px; }
-  .cat-card-body { position: relative; }
   .cat-card-head strong { font-size: 1.05rem; }
   .cat-price { font-size: 1.2rem; }
-  .cat-card-foot { align-items: flex-end; }
-  .cat-card-body .cat-active { position: absolute; right: 2px; top: 38px; }
   .cat-table { display: none; }
   .cat-products { padding: 0; background: none; border: 0; }
   .cat-products-head { display: none; }
@@ -1100,3 +1108,28 @@ body:has(.pn) { font-family: 'Inter Variable', system-ui, sans-serif; background
   .co-foot .pn-btn { padding-inline: 14px; }
   .co-foot .pn-btn.ok { flex: 1; min-width: 0; }
 }
+
+/* ------------------------------------------------------------------ Produto agindo (química) */
+.att-call-name { overflow: hidden; text-overflow: ellipsis; }
+.att-fit { display: flex; align-items: flex-start; gap: 10px; margin: 0; padding: 11px 14px; border-radius: 10px; background: var(--green-soft); color: #14532d; }
+.att-fit.over { background: var(--amber-soft); color: #7c4a03; }
+.att-fit svg { flex-shrink: 0; margin-top: 2px; }
+.proc ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.proc li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px 18px; padding: 12px 14px; border: 1px solid var(--pn-line); border-radius: 12px; }
+.proc li.due { background: #fef2f2; border: 2px solid var(--red-strong); }
+.proc-info strong { display: flex; align-items: center; gap: 8px; font-size: 1.08rem; overflow-wrap: anywhere; }
+.proc-info strong svg { color: var(--red-strong); flex-shrink: 0; }
+.proc-info span { color: var(--pn-muted); }
+.proc-time { font-size: 1.6rem; font-weight: 750; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.proc li.due .proc-time { color: #b91c1c; }
+.proc-btns { display: flex; gap: 8px; }
+.proc-note { grid-column: 1 / -1; margin: 0; color: #991b1b; font-size: .92rem; }
+.svc-total { display: block; padding: 11px 0; font-weight: 650; }
+.svc-chem { margin-bottom: 14px; }
+.svc-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; align-items: end; }
+@media (max-width: 700px) {
+  .proc li { grid-template-columns: minmax(0, 1fr) auto; }
+  .proc-btns { grid-column: 1 / -1; }
+  .proc-btns .pn-btn { flex: 1; min-height: 42px; }
+}
+@media (max-width: 480px) { .svc-steps { grid-template-columns: 1fr; gap: 0; } }

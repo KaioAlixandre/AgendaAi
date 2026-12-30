@@ -23,7 +23,8 @@ export default function TvPage() {
 
   if (!data) return <div className="tv">Carregando…</div>;
   const { shop, queue } = data;
-  const now = queue.entries.filter((e) => e.status !== 'waiting');
+  const now = queue.entries.filter((e) => e.status === 'called' || e.status === 'in_service');
+  const processing = queue.entries.filter((e) => e.status === 'processing');
   const waiting = queue.entries.filter((e) => e.status === 'waiting');
 
   return (
@@ -49,6 +50,17 @@ export default function TvPage() {
               <small>{e.status === 'called' ? `Chamado • ${e.staffName ?? ''}` : `Em atendimento • ${e.staffName ?? ''}`}</small>
             </div>
           ))}
+          {processing.length > 0 && (
+            <>
+              <h2 style={{ marginTop: '4vh' }}>Produto agindo</h2>
+              {processing.map((e) => (
+                <div className="row" key={e.id}>
+                  <span>{e.name}</span>
+                  <span style={{ color: '#a8a29e' }}>{e.staffName}</span>
+                </div>
+              ))}
+            </>
+          )}
         </div>
         <div>
           <h2>Próximos</h2>
