@@ -7,7 +7,8 @@ import { normalizePhone } from '../lib/phone.js';
 import { customerToken, staffToken } from '../lib/auth.js';
 import { AppError } from '../lib/errors.js';
 import { nextFreeSlug, slugify } from '../lib/slug.js';
-import { randomInt } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
+import { googleClientId, verifyGoogle } from '../lib/google.js';
 import { enqueueMessage } from '../messages/service.js';
 
 const CODE_TTL_MS = 10 * 60_000;
@@ -22,6 +23,11 @@ const phoneSchema = z
     return p ?? '';
   });
 
+const googleTaken = (err: unknown) =>
+  err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002'
+    ? new AppError(409, 'Esta conta do Google ou este WhatsApp acabou de ser usado em outro cadastro. Tente entrar de novo.')
+    : err;
+
 export async function authRoutes(app: FastifyInstance) {
   app.post('/auth/customer/register', async (req) => {
     const body = z
@@ -31,8 +37,12 @@ export async function authRoutes(app: FastifyInstance) {
         password: z.string().min(4, 'A senha precisa ter pelo menos 4 caracteres'),
       })
       .parse(req.body);
-    if (await prisma.customer.findUnique({ where: { phone: body.phone } })) {
-      throw new AppError(409, 'Este WhatsApp já tem uma conta Filux, que vale para todas as barbearias. Entre com a mesma senha.');
+    const existing = await prisma.customer.findUnique({ where: { phone: body.phone } });
+    if (existing) {
+      throw new AppError(
+        409,
+        `Este WhatsApp já tem uma conta Filux, que vale para todas as barbearias. Entre com ${existing.googleId ? 'o Google ou com a sua senha' : 'a mesma senha'}.`,
+      );
     }
     const customer = await prisma.customer.create({
       data: { name: body.name, phone: body.phone, passwordHash: await bcrypt.hash(body.password, 10) },
@@ -49,6 +59,50 @@ export async function authRoutes(app: FastifyInstance) {
     }
     const token = customerToken(app, customer);
     return { token, customer: { id: customer.id, name: customer.name, phone: customer.phone } };
+  });
+
+  app.get('/auth/google', async () => ({ clientId: googleClientId() }));
+
+  // Entrar com o Google. O Google não informa o WhatsApp, que a fila precisa: no primeiro acesso a
+  // tela pede o número. Se ele já tem conta, só liga ao Google com a senha dela (ou com o código
+  // do WhatsApp, em /reset); senão, bastaria digitar o número de alguém para entrar na conta.
+  app.post('/auth/customer/google', async (req) => {
+    const body = z
+      .object({
+        credential: z.string().min(1).max(4096),
+        phone: phoneSchema.optional(),
+        name: z.string().trim().min(2, 'Informe seu nome').optional(),
+        password: z.string().optional(),
+      })
+      .parse(req.body);
+    const google = await verifyGoogle(body.credential);
+    const login = (c: { id: number; name: string; phone: string; passwordHash: string }) => ({
+      token: customerToken(app, c),
+      customer: { id: c.id, name: c.name, phone: c.phone },
+    });
+
+    const linked = await prisma.customer.findUnique({ where: { googleId: google.id } });
+    if (linked) return login(linked);
+    if (!body.phone) return { needs: 'phone' as const, name: google.name };
+
+    const existing = await prisma.customer.findUnique({ where: { phone: body.phone } });
+    if (existing) {
+      if (!body.password) return { needs: 'password' as const };
+      if (!(await bcrypt.compare(body.password, existing.passwordHash))) throw new AppError(401, 'Senha incorreta');
+    }
+    const name = body.name ?? google.name;
+    if (!existing && name.length < 2) throw new AppError(400, 'Informe seu nome');
+    try {
+      const customer = existing
+        ? await prisma.customer.update({ where: { id: existing.id }, data: { googleId: google.id } })
+        : await prisma.customer.create({
+            // Senha aleatória que ninguém conhece; para ter uma, a pessoa usa "Esqueceu sua senha?".
+            data: { name, phone: body.phone, googleId: google.id, passwordHash: await bcrypt.hash(randomBytes(32).toString('base64url'), 10) },
+          });
+      return login(customer);
+    } catch (err) {
+      throw googleTaken(err);
+    }
   });
 
   app.post('/auth/staff/login', async (req) => {
@@ -139,8 +193,11 @@ export async function authRoutes(app: FastifyInstance) {
         phone: phoneSchema,
         code: z.string().trim().regex(/^\d{6}$/, 'O código tem 6 números'),
         password: z.string().min(4, 'A senha precisa ter pelo menos 4 caracteres'),
+        /** Veio do "Entrar com o Google": liga a conta junto com a senha nova. */
+        credential: z.string().max(4096).optional(),
       })
       .parse(req.body);
+    const google = body.credential ? await verifyGoogle(body.credential) : null;
     const invalid = new AppError(400, 'Código inválido ou expirado');
     const customer = await prisma.customer.findUnique({ where: { phone: body.phone } });
     if (!customer) throw invalid;
@@ -160,14 +217,18 @@ export async function authRoutes(app: FastifyInstance) {
     await prisma.$transaction([
       prisma.customer.update({
         where: { id: customer.id },
-        data: { passwordHash },
+        // Quem provou ser dono do WhatsApp decide qual Google entra: uma ligação antiga, feita talvez
+        // por outra pessoa que digitou este número, deixa de valer.
+        data: { passwordHash, googleId: google?.id ?? null },
       }),
       // Invalida este e qualquer outro código pendente.
       prisma.passwordReset.updateMany({
         where: { customerId: customer.id, usedAt: null },
         data: { usedAt: new Date() },
       }),
-    ]);
+    ]).catch((err) => {
+      throw googleTaken(err);
+    });
     const token = customerToken(app, { id: customer.id, passwordHash });
     return { token, customer: { id: customer.id, name: customer.name, phone: customer.phone } };
   });

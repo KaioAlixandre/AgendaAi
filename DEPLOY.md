@@ -80,6 +80,17 @@ Na aplicação do Filux, no painel de desenvolvedor, cadastre:
 
 O webhook da send-api é configurado sozinho quando a barbearia conecta o WhatsApp no painel.
 
+## 7. Login de clientes com o Google
+
+No [Google Cloud Console](https://console.cloud.google.com/), em **Google Auth Platform**:
+
+1. Crie o projeto e preencha nome do app (Filux), e-mail de suporte e público **Externo**. Não peça escopos além dos básicos.
+2. Em **Clientes**, crie um do tipo **Aplicativo da Web**. Em **Origens JavaScript autorizadas**, adicione `https://filux.com.br` e, para testar no computador, `http://localhost` e `http://localhost:5173`. URI de redirecionamento não é usada.
+3. Copie o ID do cliente (termina em `.apps.googleusercontent.com`) para `GOOGLE_CLIENT_ID` no `.env` e rode `docker compose up -d`. A chave secreta não é usada.
+4. Em **Público**, publique o app. Em modo de teste, só entram as contas cadastradas como testadoras.
+
+Com `GOOGLE_CLIENT_ID` vazio, o botão não aparece e o login por WhatsApp e senha segue normal. O botão também fica oculto no navegador interno do Instagram e do Facebook, onde o Google bloqueia o login.
+
 ## Atualizar
 
 ```bash

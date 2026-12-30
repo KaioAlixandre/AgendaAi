@@ -186,6 +186,8 @@ model Customer {
   name         String
   phone        String   @unique
   passwordHash String
+  /// Conta do Google ligada (o "sub" do Google). Null = entra só com senha.
+  googleId     String?  @unique
   createdAt    DateTime @default(now())
 
   entries        QueueEntry[]
